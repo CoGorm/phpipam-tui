@@ -11,8 +11,10 @@
 # 4. Reads the TLS proxy's access log and fails on any request other than a GET to an endpoint
 #    on the list below, or the sign-in POST / token DELETE on /api/<app>/user/.
 set -euo pipefail
-cd "$(dirname "$0")"
-BIN=$(realpath "${1:-../../target/debug/phpipam}")
+# Resolve the binary path before changing directory, so a relative argument works.
+HERE=$(cd "$(dirname "$0")" && pwd)
+BIN=$(realpath "${1:-$HERE/../../target/debug/phpipam}")
+cd "$HERE"
 CA="$PWD/tls/ca.crt"
 # The read-WRITE app on purpose: phpIPAM would accept any write from it, so only the CLI's own
 # guard stands between these commands and the data.
