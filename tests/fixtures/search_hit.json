@@ -13,7 +13,7 @@
       "owner": null,
       "tag": 2,
       "deviceId": null,
-      "location": null,
+      "location": 2,
       "port": null,
       "note": null,
       "lastSeen": "1970-01-01 00:00:01",
@@ -21,11 +21,11 @@
       "PTRignore": 0,
       "PTR": 0,
       "firewallAddressObject": null,
-      "editDate": null,
+      "editDate": "2026-12-10 09:46:06",
       "customer_id": null
     },
     {
-      "id": 15,
+      "id": 12,
       "subnetId": 11,
       "ip": "10.10.1.10",
       "is_gateway": 0,
@@ -47,5 +47,5 @@
       "customer_id": null
     }
   ],
-  "time": 0.002
+  "time": 0.003
 }

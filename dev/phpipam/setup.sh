@@ -66,6 +66,13 @@ if [ "${SEED:-0}" = 1 ]; then
   post addresses '{"subnetId":3,"ip":"10.10.1.11","hostname":"db01.dc","description":"database"}'
   post addresses '{"subnetId":9,"ip":"2001:db8:10::10","hostname":"web01.dc"}'
   post addresses '{"subnetId":8,"ip":"10.20.0.5","hostname":"printer"}'
+  # phpIPAM locations (physical sites): subnets point at one, and an address can override it.
+  patch() { curl "${C[@]}" -X PATCH -H "token: $T" -H 'Content-Type: application/json' -d "$2" "$B/$1/" >/dev/null; }
+  post tools/locations '{"name":"Amsterdam DC","description":"AMS1","address":"Science Park 1"}'  # 1
+  post tools/locations '{"name":"Branch Utrecht"}'                                                # 2
+  for id in 7 9 11; do patch "subnets/$id" '{"location":1}'; done
+  patch subnets/8 '{"location":2}'
+  patch addresses/11 '{"location":2}'   # 10.10.1.10 in Customers, whose subnet has no location
 fi
 
 echo "phpIPAM is up at https://localhost:8443 (user Admin, password $PASSWORD, API app 'tui')."

@@ -29,8 +29,8 @@
     "isPool": 0,
     "tag": 2,
     "threshold": 0,
-    "location": null,
-    "editDate": null,
+    "location": 1,
+    "editDate": "2026-12-10 09:45:52",
     "lastScan": null,
     "lastDiscovery": null,
     "calculation": {
