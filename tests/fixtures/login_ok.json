@@ -1,0 +1,9 @@
+{
+  "code": 200,
+  "success": true,
+  "data": {
+    "token": "REDACTED-test-token",
+    "expires": "2026-12-10 10:18:00"
+  },
+  "time": 0.003
+}

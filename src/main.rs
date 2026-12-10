@@ -1,14 +1,19 @@
 mod api;
 mod cache;
 mod config;
+mod model;
+mod output;
 mod tui;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use api::Client;
+use cache::{Loaded, Snapshot};
 use clap::{Parser, Subcommand};
 use config::{Config, Site};
-use serde_json::{json, Value};
-use std::process::ExitCode;
+use model::{Address, Id, Section, Subnet, Vlan};
+use output::Table;
+use serde::Serialize;
+use std::{collections::HashMap, net::IpAddr, path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
 #[command(name = "phpipam", version, about = "phpIPAM from the terminal, with a local cache per site")]
@@ -24,6 +29,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Sign in to a phpIPAM site and save the session token
+    ///
+    /// The password comes from PHPIPAM_PASSWORD or a prompt, and is never saved.
     Login {
         /// Name to give this site in the config
         name: String,
@@ -36,6 +43,17 @@ enum Command {
         /// Username (required the first time)
         #[arg(long = "user")]
         username: Option<String>,
+        /// PEM file with the CA that signed the server's certificate, trusted on top of the
+        /// system store (for internal CAs)
+        #[arg(long)]
+        ca_file: Option<PathBuf>,
+    },
+    /// Forget the saved token for a site
+    Logout {
+        /// Also revoke the token on the server. phpIPAM has one token per user, so this signs
+        /// out every other API client using the same account.
+        #[arg(long)]
+        revoke: bool,
     },
     /// Work with configured sites
     Sites {
@@ -72,7 +90,7 @@ enum SitesCmd {
 
 #[derive(Subcommand)]
 enum CacheCmd {
-    /// Download sections and subnets for the site into the local cache
+    /// Download sections, subnets, folders and VLANs for the site into the local cache
     Sync,
 }
 
@@ -92,7 +110,7 @@ enum SubnetsCmd {
 enum IpCmd {
     /// Find an IP address on the live API (not the cache)
     Find {
-        addr: String,
+        addr: IpAddr,
         #[arg(long)]
         json: bool,
     },
@@ -110,15 +128,17 @@ fn main() -> ExitCode {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    let site = cli.site.as_deref();
     match cli.command {
         None | Some(Command::Tui) => tui::run(),
-        Some(Command::Login { name, url, app_id, username }) => login(&name, url, app_id, username),
+        Some(Command::Login { name, url, app_id, username, ca_file }) => login(&name, url, app_id, username, ca_file),
+        Some(Command::Logout { revoke }) => logout(site, revoke),
         Some(Command::Sites { action: SitesCmd::List { json } }) => sites_list(json),
-        Some(Command::Cache { action: CacheCmd::Sync }) => cache_sync(cli.site.as_deref()),
+        Some(Command::Cache { action: CacheCmd::Sync }) => cache_sync(site),
         Some(Command::Subnets { action: SubnetsCmd::List { section, json } }) => {
-            subnets_list(cli.site.as_deref(), section.as_deref(), json)
+            subnets_list(site, section.as_deref(), json)
         }
-        Some(Command::Ip { action: IpCmd::Find { addr, json } }) => ip_find(cli.site.as_deref(), &addr, json),
+        Some(Command::Ip { action: IpCmd::Find { addr, json } }) => ip_find(site, addr, json),
     }
 }
 
@@ -130,52 +150,146 @@ fn session_token(site: &str) -> Result<String> {
     }
 }
 
-fn login(name: &str, url: Option<String>, app_id: Option<String>, username: Option<String>) -> Result<()> {
+/// Resolve the site and build a client with its saved token.
+fn signed_in_client(site_flag: Option<&str>) -> Result<(String, Client)> {
+    let (name, site) = Config::load()?.resolve_site(site_flag)?;
+    let client = Client::with_token(&site, &session_token(&name)?)?;
+    Ok((name, client))
+}
+
+/// Point at `phpipam login <site>` when the server rejects the saved token.
+fn relogin_hint(err: anyhow::Error, site: &str) -> anyhow::Error {
+    if api::ApiError::is_unauthorized(&err) {
+        err.context(format!("the saved token for `{site}` is invalid or has expired; run `phpipam login {site}`"))
+    } else {
+        err
+    }
+}
+
+fn load_snapshot(name: &str) -> Result<Snapshot> {
+    match cache::load(name)? {
+        Loaded::Ok(s) => Ok(s),
+        Loaded::Missing => bail!("`{name}` has no cache yet; run `phpipam cache sync`"),
+        Loaded::Outdated => bail!("the cache for `{name}` is from an older version; run `phpipam cache sync`"),
+    }
+}
+
+fn login(
+    name: &str,
+    url: Option<String>,
+    app_id: Option<String>,
+    username: Option<String>,
+    ca_file: Option<PathBuf>,
+) -> Result<()> {
+    config::validate_site_name(name)?;
     let mut cfg = Config::load()?;
     let existing = cfg.sites.get(name).cloned();
     let site = Site {
-        url: url.or(existing.as_ref().map(|s| s.url.clone())).context("--url is required for a new site")?,
-        app_id: app_id.or(existing.as_ref().map(|s| s.app_id.clone())).context("--app-id is required for a new site")?,
-        username: username.or(existing.as_ref().map(|s| s.username.clone())).context("--user is required for a new site")?,
+        url: config::normalize_url(
+            &url.or(existing.as_ref().map(|s| s.url.clone())).context("--url is required for a new site")?,
+        )?,
+        app_id: app_id
+            .or(existing.as_ref().map(|s| s.app_id.clone()))
+            .context("--app-id is required for a new site")?,
+        username: username
+            .or(existing.as_ref().map(|s| s.username.clone()))
+            .context("--user is required for a new site")?,
+        ca_file: match ca_file {
+            Some(p) => Some(std::path::absolute(&p).with_context(|| format!("resolving {}", p.display()))?),
+            None => existing.as_ref().and_then(|s| s.ca_file.clone()),
+        },
     };
+    config::validate_app_id(&site.app_id)?;
+    if site.url.starts_with("http://") {
+        eprintln!("warning: {} is plain HTTP; your password and token will cross the network unencrypted", site.url);
+    }
 
     let password = match std::env::var("PHPIPAM_PASSWORD") {
         Ok(p) => p,
-        Err(_) => rpassword::prompt_password(format!("Password for {}@{}: ", site.username, site.url))?,
+        Err(_) => rpassword::prompt_password(format!("Password for {}@{}: ", site.username, site.url))
+            .context("reading the password (set PHPIPAM_PASSWORD when there is no terminal)")?,
     };
+    if password.is_empty() {
+        bail!("empty password");
+    }
 
-    let (token, expires) = api::login(&site, &password)?;
-    config::save_session(name, &config::Session { token, expires: expires.clone() })?;
+    let (token, expires) = Client::new(&site)?.login(&site.username, &password)?;
+    drop(password);
+
+    // A site pointed at a different server or app must not keep the old server's data.
+    let moved = existing.as_ref().is_some_and(|old| old.url != site.url || old.app_id != site.app_id);
+    if moved {
+        cache::clear(name)?;
+    }
 
     cfg.sites.insert(name.to_owned(), site);
     if cfg.default_site.is_none() {
         cfg.default_site = Some(name.to_owned());
     }
     cfg.save()?;
-    println!("Signed in to `{name}` (token expires {expires}).");
+    config::save_session(name, &config::Session { token, expires: expires.clone() })?;
+
+    let until = if expires.is_empty() { String::new() } else { format!(" (token expires {expires}, server time)") };
+    println!("Signed in to `{name}`{until}.");
+    if moved {
+        println!("The site now points somewhere new, so its cache was cleared; run `phpipam cache sync`.");
+    }
     Ok(())
+}
+
+fn logout(site_flag: Option<&str>, revoke: bool) -> Result<()> {
+    let (name, site) = Config::load()?.resolve_site(site_flag)?;
+    if revoke {
+        match config::load_session(&name)? {
+            Some(s) => match Client::with_token(&site, &s.token)?.logout() {
+                Ok(()) => {}
+                // Already expired or revoked on the server: nothing left to revoke.
+                Err(e) if e.downcast_ref::<api::ApiError>().is_some_and(|a| matches!(a.status, 401 | 403)) => {}
+                // Keep the local token so the revoke can be retried.
+                Err(e) => return Err(e.context("revoking the token on the server; the local token was kept")),
+            },
+            None => bail!("not signed in to `{name}`, nothing to revoke"),
+        }
+    }
+    if config::remove_session(&name)? {
+        println!("Signed out of `{name}`{}.", if revoke { " and revoked the token" } else { "" });
+    } else {
+        println!("Not signed in to `{name}`.");
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct SiteRow {
+    name: String,
+    url: String,
+    app_id: String,
+    user: String,
+    default: bool,
+    signed_in: bool,
+    cache_synced_at: Option<u64>,
+    cached_subnets: Option<usize>,
 }
 
 fn sites_list(json_out: bool) -> Result<()> {
     let cfg = Config::load()?;
-    let rows: Vec<Value> = cfg
-        .sites
-        .iter()
-        .map(|(name, site)| {
-            let signed_in = config::load_session(name).ok().flatten().is_some();
-            let cache = cache::load(name).ok().flatten();
-            json!({
-                "name": name,
-                "url": site.url,
-                "app_id": site.app_id,
-                "user": site.username,
-                "default": cfg.default_site.as_deref() == Some(name.as_str()),
-                "signed_in": signed_in,
-                "cache_synced_at": cache.as_ref().map(|c| c.synced_at),
-                "cached_subnets": cache.as_ref().map(|c| c.subnets.len()),
-            })
-        })
-        .collect();
+    let mut rows = Vec::new();
+    for (name, site) in &cfg.sites {
+        let snap = match cache::load(name)? {
+            Loaded::Ok(s) => Some(s),
+            _ => None,
+        };
+        rows.push(SiteRow {
+            name: name.clone(),
+            url: site.url.clone(),
+            app_id: site.app_id.clone(),
+            user: site.username.clone(),
+            default: cfg.default_site.as_deref() == Some(name.as_str()),
+            signed_in: config::load_session(name)?.is_some(),
+            cache_synced_at: snap.as_ref().map(|c| c.synced_at),
+            cached_subnets: snap.as_ref().map(|c| c.subnets.len()),
+        });
+    }
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&rows)?);
@@ -185,74 +299,95 @@ fn sites_list(json_out: bool) -> Result<()> {
         println!("No sites configured. Run `phpipam login <NAME> --url ... --app-id ... --user ...`.");
         return Ok(());
     }
+    let now = cache::now();
     let mut table = Table::new(&["SITE", "URL", "USER", "DEFAULT", "SIGNED IN", "CACHE"]);
-    for r in &rows {
-        let cache = match r["cache_synced_at"].as_u64() {
-            Some(ts) => format!("{} subnets, synced {}", r["cached_subnets"], ts),
-            None => "never synced".to_owned(),
+    for r in rows {
+        let cache = match (r.cache_synced_at, r.cached_subnets) {
+            (Some(ts), Some(n)) => format!("{n} subnets, synced {}", output::ago(ts, now)),
+            _ => "never synced".to_owned(),
         };
-        table.row(vec![
-            str_of(&r["name"]),
-            str_of(&r["url"]),
-            str_of(&r["user"]),
-            if r["default"].as_bool() == Some(true) { "*".into() } else { String::new() },
-            if r["signed_in"].as_bool() == Some(true) { "yes".into() } else { "no".into() },
-            cache,
-        ]);
+        let default = if r.default { "*" } else { "" };
+        let signed_in = if r.signed_in { "yes" } else { "no" };
+        table.row(vec![r.name, r.url, r.user, default.into(), signed_in.into(), cache]);
     }
     table.print();
     Ok(())
 }
 
 fn cache_sync(site_flag: Option<&str>) -> Result<()> {
-    let cfg = Config::load()?;
-    let (name, site) = cfg.resolve_site(site_flag)?;
-    let client = Client::new(&site, &session_token(&name)?);
+    let (name, client) = signed_in_client(site_flag)?;
+    sync_into_cache(&name, &client).map_err(|e| relogin_hint(e, &name))
+}
 
-    let sections = client.list("sections/")?;
-    let subnets = client.list("subnets/")?;
-    let snap = cache::Snapshot { synced_at: cache::now(), sections, subnets };
-    cache::save(&name, &snap)?;
-    println!("Synced `{name}`: {} sections, {} subnets.", snap.sections.len(), snap.subnets.len());
+fn sync_into_cache(name: &str, client: &Client) -> Result<()> {
+    let snap = Snapshot {
+        version: cache::VERSION,
+        synced_at: cache::now(),
+        sections: client.list("sections/")?,
+        subnets: client.list("subnets/")?,
+        folders: client.list("folders/")?,
+        vlans: client.list("vlan/")?,
+    };
+    cache::save(name, &snap)?;
+    println!(
+        "Synced `{name}`: {} sections, {} subnets, {} folders, {} VLANs.",
+        snap.sections.len(),
+        snap.subnets.len(),
+        snap.folders.len(),
+        snap.vlans.len()
+    );
     Ok(())
 }
 
-fn subnets_list(site_flag: Option<&str>, section: Option<&str>, json_out: bool) -> Result<()> {
-    let cfg = Config::load()?;
-    let (name, _) = cfg.resolve_site(site_flag)?;
-    let snap = cache::load(&name)?.with_context(|| format!("`{name}` has no cache yet; run `phpipam cache sync`"))?;
+#[derive(Debug, Serialize, PartialEq)]
+struct SubnetRow {
+    id: Id,
+    subnet: String,
+    section: String,
+    /// 802.1Q VLAN number, not phpIPAM's internal VLAN row id.
+    vlan: Option<Id>,
+    vlan_name: Option<String>,
+    master_subnet_id: Option<Id>,
+    description: String,
+}
 
-    let section_names: Vec<(String, String)> = snap
-        .sections
-        .iter()
-        .map(|s| (str_of(&s["id"]), str_of(&s["name"])))
-        .collect();
-    let section_name_of = |id: &str| -> String {
-        section_names.iter().find(|(sid, _)| sid == id).map(|(_, n)| n.clone()).unwrap_or_default()
+/// Subnet rows from the cache, optionally limited to one section (by name, any case).
+fn subnet_rows(snap: &Snapshot, section: Option<&str>) -> Result<Vec<SubnetRow>> {
+    let wanted: Option<Vec<Id>> = match section {
+        None => None,
+        Some(want) => {
+            let ids: Vec<Id> =
+                snap.sections.iter().filter(|s| s.name.eq_ignore_ascii_case(want)).map(|s| s.id).collect();
+            if ids.is_empty() {
+                let names: Vec<&str> = snap.sections.iter().map(|s| s.name.as_str()).collect();
+                bail!("no section named {want:?}; sections are: {}", names.join(", "));
+            }
+            Some(ids)
+        }
     };
-
-    let wanted = section.map(|s| s.to_lowercase());
-    let rows: Vec<Value> = snap
+    Ok(snap
         .subnets
         .iter()
-        .filter_map(|sn| {
-            let sec_id = str_of(&sn["sectionId"]);
-            let sec_name = section_name_of(&sec_id);
-            if let Some(w) = &wanted {
-                if sec_name.to_lowercase() != *w {
-                    return None;
-                }
+        .filter(|sn| wanted.as_ref().is_none_or(|ids| ids.contains(&sn.section_id)))
+        .map(|sn| {
+            let vlan: Option<&Vlan> = sn.vlan_id.and_then(|id| snap.vlan(id));
+            SubnetRow {
+                id: sn.id,
+                subnet: sn.cidr(),
+                section: snap.section(sn.section_id).map(|s| s.name.clone()).unwrap_or_default(),
+                vlan: vlan.map(|v| v.number),
+                vlan_name: vlan.map(|v| v.name.clone()),
+                master_subnet_id: sn.master_subnet_id,
+                description: sn.description.clone(),
             }
-            let cidr = format!("{}/{}", str_of(&sn["subnet"]), str_of(&sn["mask"]));
-            Some(json!({
-                "id": str_of(&sn["id"]),
-                "subnet": cidr,
-                "section": sec_name,
-                "vlan_id": str_of(&sn["vlanId"]),
-                "description": str_of(&sn["description"]),
-            }))
         })
-        .collect();
+        .collect())
+}
+
+fn subnets_list(site_flag: Option<&str>, section: Option<&str>, json_out: bool) -> Result<()> {
+    let (name, _) = Config::load()?.resolve_site(site_flag)?;
+    let snap = load_snapshot(&name)?;
+    let rows = subnet_rows(&snap, section)?;
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&rows)?);
@@ -263,77 +398,174 @@ fn subnets_list(site_flag: Option<&str>, section: Option<&str>, json_out: bool) 
         return Ok(());
     }
     let mut table = Table::new(&["ID", "SUBNET", "SECTION", "VLAN", "DESCRIPTION"]);
-    for r in &rows {
-        table.row(vec![str_of(&r["id"]), str_of(&r["subnet"]), str_of(&r["section"]), str_of(&r["vlan_id"]), str_of(&r["description"])]);
+    for r in rows {
+        let vlan = r.vlan.map(|n| n.to_string()).unwrap_or_default();
+        table.row(vec![r.id.to_string(), r.subnet, r.section, vlan, r.description]);
     }
     table.print();
     Ok(())
 }
 
-fn ip_find(site_flag: Option<&str>, addr: &str, json_out: bool) -> Result<()> {
-    let cfg = Config::load()?;
-    let (name, site) = cfg.resolve_site(site_flag)?;
-    let client = Client::new(&site, &session_token(&name)?);
-    let hits = client.list(&format!("addresses/search/{addr}/"))?;
+#[derive(Debug, Serialize, PartialEq)]
+struct IpRow {
+    ip: String,
+    hostname: String,
+    mac: String,
+    description: String,
+    subnet_id: Id,
+    /// CIDR of the subnet the address is in, e.g. `10.10.1.0/24`.
+    subnet: String,
+    section: String,
+}
+
+/// Looks up subnets and sections for `ip find`: the cache first, then the live API.
+struct Lookup<'a> {
+    client: &'a Client,
+    snap: Option<Snapshot>,
+    subnets: HashMap<Id, Option<Subnet>>,
+    sections: HashMap<Id, Option<Section>>,
+}
+
+impl Lookup<'_> {
+    fn subnet(&mut self, id: Id) -> Result<Option<Subnet>> {
+        if let Some(s) = self.snap.as_ref().and_then(|c| c.subnet(id)) {
+            return Ok(Some(s.clone()));
+        }
+        if !self.subnets.contains_key(&id) {
+            let s = self.client.get::<Subnet>(&format!("subnets/{id}/"))?;
+            self.subnets.insert(id, s);
+        }
+        Ok(self.subnets[&id].clone())
+    }
+
+    fn section(&mut self, id: Id) -> Result<Option<Section>> {
+        if let Some(s) = self.snap.as_ref().and_then(|c| c.section(id)) {
+            return Ok(Some(s.clone()));
+        }
+        if !self.sections.contains_key(&id) {
+            let s = self.client.get::<Section>(&format!("sections/{id}/"))?;
+            self.sections.insert(id, s);
+        }
+        Ok(self.sections[&id].clone())
+    }
+
+    fn row(&mut self, a: Address) -> Result<IpRow> {
+        let subnet = self.subnet(a.subnet_id)?;
+        let section = match &subnet {
+            Some(s) => self.section(s.section_id)?.map(|s| s.name).unwrap_or_default(),
+            None => String::new(),
+        };
+        Ok(IpRow {
+            ip: a.ip,
+            hostname: a.hostname,
+            mac: a.mac,
+            description: a.description,
+            subnet_id: a.subnet_id,
+            subnet: subnet.map(|s| s.cidr()).unwrap_or_default(),
+            section,
+        })
+    }
+}
+
+fn ip_find(site_flag: Option<&str>, addr: IpAddr, json_out: bool) -> Result<()> {
+    let (name, client) = signed_in_client(site_flag)?;
+    find_ip(&name, &client, addr, json_out).map_err(|e| relogin_hint(e, &name))
+}
+
+fn find_ip(name: &str, client: &Client, addr: IpAddr, json_out: bool) -> Result<()> {
+    // `addr` is a parsed IpAddr, so it is safe to put in the URL path.
+    let hits: Vec<Address> = client.list(&format!("addresses/search/{addr}/"))?;
+    let snap = match cache::load(name)? {
+        Loaded::Ok(s) => Some(s),
+        _ => None,
+    };
+    let mut lookup = Lookup { client, snap, subnets: HashMap::new(), sections: HashMap::new() };
+    let rows = hits.into_iter().map(|a| lookup.row(a)).collect::<Result<Vec<_>>>()?;
 
     if json_out {
-        println!("{}", serde_json::to_string_pretty(&hits)?);
+        println!("{}", serde_json::to_string_pretty(&rows)?);
         return Ok(());
     }
-    if hits.is_empty() {
+    if rows.is_empty() {
         println!("{addr} not found in `{name}`.");
         return Ok(());
     }
-    let mut table = Table::new(&["IP", "HOSTNAME", "SUBNET ID", "MAC", "DESCRIPTION"]);
-    for h in &hits {
-        table.row(vec![str_of(&h["ip"]), str_of(&h["hostname"]), str_of(&h["subnetId"]), str_of(&h["mac"]), str_of(&h["description"])]);
+    let mut table = Table::new(&["IP", "HOSTNAME", "SUBNET", "SECTION", "MAC", "DESCRIPTION"]);
+    for r in rows {
+        table.row(vec![r.ip, r.hostname, r.subnet, r.section, r.mac, r.description]);
     }
     table.print();
     Ok(())
 }
 
-/// JSON value as display text: strings as-is, numbers and bools stringified, null as empty.
-fn str_of(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::de::DeserializeOwned;
 
-/// Column-aligned plain text table for terminal output.
-struct Table {
-    header: Vec<String>,
-    rows: Vec<Vec<String>>,
-}
-
-impl Table {
-    fn new(header: &[&str]) -> Self {
-        Self { header: header.iter().map(|s| s.to_string()).collect(), rows: Vec::new() }
+    fn data<T: DeserializeOwned>(name: &str) -> T {
+        let text =
+            std::fs::read_to_string(format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        serde_json::from_value(v["data"].clone()).unwrap()
     }
 
-    fn row(&mut self, cells: Vec<String>) {
-        self.rows.push(cells);
-    }
-
-    fn print(&self) {
-        let mut widths: Vec<usize> = self.header.iter().map(|h| h.len()).collect();
-        for r in &self.rows {
-            for (i, c) in r.iter().enumerate() {
-                widths[i] = widths[i].max(c.chars().count());
-            }
+    /// Snapshot built from responses recorded from a real phpIPAM 1.9.3.
+    fn snapshot() -> Snapshot {
+        Snapshot {
+            version: cache::VERSION,
+            synced_at: 0,
+            sections: data("sections"),
+            subnets: data("subnets"),
+            folders: data("folders"),
+            vlans: data("vlans"),
         }
-        let line = |cells: &[String]| {
-            let joined: Vec<String> = cells
-                .iter()
-                .enumerate()
-                .map(|(i, c)| format!("{:<w$}", c, w = widths[i]))
-                .collect();
-            println!("{}", joined.join("  ").trim_end());
-        };
-        line(&self.header);
-        for r in &self.rows {
-            line(r);
-        }
+    }
+
+    #[test]
+    fn recorded_responses_parse() {
+        let s = snapshot();
+        assert!(s.sections.len() >= 4);
+        assert!(s.subnets.iter().all(|sn| !sn.is_folder));
+        assert!(s.folders.iter().all(|f| f.is_folder));
+        let _: Vec<Address> = data("search_hit");
+        let _: Subnet = data("subnet_11");
+    }
+
+    #[test]
+    fn vlan_column_shows_the_vlan_number_not_the_row_id() {
+        let rows = subnet_rows(&snapshot(), Some("datacenter")).unwrap();
+        let lan = rows.iter().find(|r| r.subnet == "10.10.1.0/24").unwrap();
+        // vlanId 3 is the row for VLAN 110 "servers".
+        assert_eq!(lan.vlan, Some(110));
+        assert_eq!(lan.vlan_name.as_deref(), Some("servers"));
+        assert_eq!(lan.section, "Datacenter");
+        assert_eq!(lan.master_subnet_id, Some(7));
+    }
+
+    #[test]
+    fn section_filter_rejects_unknown_names() {
+        let err = subnet_rows(&snapshot(), Some("nope")).unwrap_err().to_string();
+        assert!(err.contains("Datacenter"), "{err}");
+    }
+
+    #[test]
+    fn ip_rows_show_subnet_range_and_section_from_cache() {
+        let site =
+            Site { url: "https://127.0.0.1:9".into(), app_id: "tui".into(), username: "x".into(), ca_file: None };
+        let client = Client::with_token(&site, "unused").unwrap();
+        let mut lookup =
+            Lookup { client: &client, snap: Some(snapshot()), subnets: HashMap::new(), sections: HashMap::new() };
+        let hits: Vec<Address> = data("search_hit");
+        let rows: Vec<IpRow> = hits.into_iter().map(|a| lookup.row(a).unwrap()).collect();
+        let subnets: Vec<(&str, &str)> = rows.iter().map(|r| (r.subnet.as_str(), r.section.as_str())).collect();
+        assert!(subnets.contains(&("10.10.1.0/24", "Customers")));
+        assert!(subnets.contains(&("10.10.1.0/24", "Datacenter")));
+    }
+
+    #[test]
+    fn ip_find_rejects_non_addresses() {
+        assert!(Cli::try_parse_from(["phpipam", "ip", "find", "../../user"]).is_err());
+        assert!(Cli::try_parse_from(["phpipam", "ip", "find", "2001:db8:10::10"]).is_ok());
     }
 }
