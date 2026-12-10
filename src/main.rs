@@ -9,18 +9,19 @@ use anyhow::{Context, Result, bail};
 use api::Client;
 use cache::{Loaded, Snapshot};
 use clap::{Parser, Subcommand};
-use config::{Config, Site};
+use config::{Config, Server};
 use model::{Address, Id, Section, Subnet, Vlan};
 use output::Table;
 use serde::Serialize;
 use std::{collections::HashMap, net::IpAddr, path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
-#[command(name = "phpipam", version, about = "phpIPAM from the terminal, with a local cache per site")]
+#[command(name = "phpipam", version, about = "phpIPAM from the terminal, with a local cache per server")]
 struct Cli {
-    /// Site to use (name from `phpipam sites list`). Defaults to the default site.
-    #[arg(long, short, global = true, env = "PHPIPAM_SITE")]
-    site: Option<String>,
+    /// Saved phpIPAM server to use (name from `phpipam servers list`). Defaults to the default
+    /// server.
+    #[arg(long, short, global = true, env = "PHPIPAM_SERVER", alias = "site")]
+    server: Option<String>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -28,11 +29,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Sign in to a phpIPAM site and save the session token
+    /// Sign in to a phpIPAM server and save the session token
     ///
     /// The password comes from PHPIPAM_PASSWORD or a prompt, and is never saved.
     Login {
-        /// Name to give this site in the config
+        /// Short name to save this phpIPAM server under, e.g. `prod` or `lab`
         name: String,
         /// Base URL, e.g. https://ipam.example.com (required the first time)
         #[arg(long)]
@@ -48,17 +49,18 @@ enum Command {
         #[arg(long)]
         ca_file: Option<PathBuf>,
     },
-    /// Forget the saved token for a site
+    /// Forget the saved token for a server
     Logout {
         /// Also revoke the token on the server. phpIPAM has one token per user, so this signs
         /// out every other API client using the same account.
         #[arg(long)]
         revoke: bool,
     },
-    /// Work with configured sites
-    Sites {
+    /// Work with saved phpIPAM servers
+    #[command(alias = "sites")]
+    Servers {
         #[command(subcommand)]
-        action: SitesCmd,
+        action: ServersCmd,
     },
     /// Manage the local cache
     Cache {
@@ -80,8 +82,8 @@ enum Command {
 }
 
 #[derive(Subcommand)]
-enum SitesCmd {
-    /// List configured sites with session and cache status
+enum ServersCmd {
+    /// List configured servers with session and cache status
     List {
         #[arg(long)]
         json: bool,
@@ -90,7 +92,7 @@ enum SitesCmd {
 
 #[derive(Subcommand)]
 enum CacheCmd {
-    /// Download sections, subnets, folders and VLANs for the site into the local cache
+    /// Download sections, subnets, folders and VLANs for the server into the local cache
     Sync,
 }
 
@@ -128,39 +130,41 @@ fn main() -> ExitCode {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let site = cli.site.as_deref();
+    // PHPIPAM_SITE is the pre-0.2 name of PHPIPAM_SERVER.
+    let old_env = cli.server.is_none().then(|| std::env::var("PHPIPAM_SITE").ok()).flatten();
+    let server = cli.server.as_deref().or(old_env.as_deref());
     match cli.command {
         None | Some(Command::Tui) => tui::run(),
         Some(Command::Login { name, url, app_id, username, ca_file }) => login(&name, url, app_id, username, ca_file),
-        Some(Command::Logout { revoke }) => logout(site, revoke),
-        Some(Command::Sites { action: SitesCmd::List { json } }) => sites_list(json),
-        Some(Command::Cache { action: CacheCmd::Sync }) => cache_sync(site),
+        Some(Command::Logout { revoke }) => logout(server, revoke),
+        Some(Command::Servers { action: ServersCmd::List { json } }) => servers_list(json),
+        Some(Command::Cache { action: CacheCmd::Sync }) => cache_sync(server),
         Some(Command::Subnets { action: SubnetsCmd::List { section, json } }) => {
-            subnets_list(site, section.as_deref(), json)
+            subnets_list(server, section.as_deref(), json)
         }
-        Some(Command::Ip { action: IpCmd::Find { addr, json } }) => ip_find(site, addr, json),
+        Some(Command::Ip { action: IpCmd::Find { addr, json } }) => ip_find(server, addr, json),
     }
 }
 
-/// The token saved for a site, or an error telling the user to log in.
-fn session_token(site: &str) -> Result<String> {
-    match config::load_session(site)? {
+/// The token saved for a server, or an error telling the user to log in.
+fn session_token(server: &str) -> Result<String> {
+    match config::load_session(server)? {
         Some(s) => Ok(s.token),
-        None => bail!("not signed in to `{site}`; run `phpipam login {site}`"),
+        None => bail!("not signed in to `{server}`; run `phpipam login {server}`"),
     }
 }
 
-/// Resolve the site and build a client with its saved token.
-fn signed_in_client(site_flag: Option<&str>) -> Result<(String, Client)> {
-    let (name, site) = Config::load()?.resolve_site(site_flag)?;
-    let client = Client::with_token(&site, &session_token(&name)?)?;
+/// Resolve the server and build a client with its saved token.
+fn signed_in_client(server_flag: Option<&str>) -> Result<(String, Client)> {
+    let (name, server) = Config::load()?.resolve_server(server_flag)?;
+    let client = Client::with_token(&server, &session_token(&name)?)?;
     Ok((name, client))
 }
 
-/// Point at `phpipam login <site>` when the server rejects the saved token.
-fn relogin_hint(err: anyhow::Error, site: &str) -> anyhow::Error {
+/// Point at `phpipam login <server>` when the server rejects the saved token.
+fn relogin_hint(err: anyhow::Error, server: &str) -> anyhow::Error {
     if api::ApiError::is_unauthorized(&err) {
-        err.context(format!("the saved token for `{site}` is invalid or has expired; run `phpipam login {site}`"))
+        err.context(format!("the saved token for `{server}` is invalid or has expired; run `phpipam login {server}`"))
     } else {
         err
     }
@@ -181,50 +185,50 @@ fn login(
     username: Option<String>,
     ca_file: Option<PathBuf>,
 ) -> Result<()> {
-    config::validate_site_name(name)?;
+    config::validate_server_name(name)?;
     let mut cfg = Config::load()?;
-    let existing = cfg.sites.get(name).cloned();
-    let site = Site {
+    let existing = cfg.servers.get(name).cloned();
+    let server = Server {
         url: config::normalize_url(
-            &url.or(existing.as_ref().map(|s| s.url.clone())).context("--url is required for a new site")?,
+            &url.or(existing.as_ref().map(|s| s.url.clone())).context("--url is required for a new server")?,
         )?,
         app_id: app_id
             .or(existing.as_ref().map(|s| s.app_id.clone()))
-            .context("--app-id is required for a new site")?,
+            .context("--app-id is required for a new server")?,
         username: username
             .or(existing.as_ref().map(|s| s.username.clone()))
-            .context("--user is required for a new site")?,
+            .context("--user is required for a new server")?,
         ca_file: match ca_file {
             Some(p) => Some(std::path::absolute(&p).with_context(|| format!("resolving {}", p.display()))?),
             None => existing.as_ref().and_then(|s| s.ca_file.clone()),
         },
     };
-    config::validate_app_id(&site.app_id)?;
-    if site.url.starts_with("http://") {
-        eprintln!("warning: {} is plain HTTP; your password and token will cross the network unencrypted", site.url);
+    config::validate_app_id(&server.app_id)?;
+    if server.url.starts_with("http://") {
+        eprintln!("warning: {} is plain HTTP; your password and token will cross the network unencrypted", server.url);
     }
 
     let password = match std::env::var("PHPIPAM_PASSWORD") {
         Ok(p) => p,
-        Err(_) => rpassword::prompt_password(format!("Password for {}@{}: ", site.username, site.url))
+        Err(_) => rpassword::prompt_password(format!("Password for {}@{}: ", server.username, server.url))
             .context("reading the password (set PHPIPAM_PASSWORD when there is no terminal)")?,
     };
     if password.is_empty() {
         bail!("empty password");
     }
 
-    let (token, expires) = Client::new(&site)?.login(&site.username, &password)?;
+    let (token, expires) = Client::new(&server)?.login(&server.username, &password)?;
     drop(password);
 
-    // A site pointed at a different server or app must not keep the old server's data.
-    let moved = existing.as_ref().is_some_and(|old| old.url != site.url || old.app_id != site.app_id);
+    // A saved server whose URL or app ID changed must not keep the old server's data.
+    let moved = existing.as_ref().is_some_and(|old| old.url != server.url || old.app_id != server.app_id);
     if moved {
         cache::clear(name)?;
     }
 
-    cfg.sites.insert(name.to_owned(), site);
-    if cfg.default_site.is_none() {
-        cfg.default_site = Some(name.to_owned());
+    cfg.servers.insert(name.to_owned(), server);
+    if cfg.default_server.is_none() {
+        cfg.default_server = Some(name.to_owned());
     }
     cfg.save()?;
     config::save_session(name, &config::Session { token, expires: expires.clone() })?;
@@ -232,16 +236,16 @@ fn login(
     let until = if expires.is_empty() { String::new() } else { format!(" (token expires {expires}, server time)") };
     println!("Signed in to `{name}`{until}.");
     if moved {
-        println!("The site now points somewhere new, so its cache was cleared; run `phpipam cache sync`.");
+        println!("`{name}` now points at a different URL or app, so its cache was cleared; run `phpipam cache sync`.");
     }
     Ok(())
 }
 
-fn logout(site_flag: Option<&str>, revoke: bool) -> Result<()> {
-    let (name, site) = Config::load()?.resolve_site(site_flag)?;
+fn logout(server_flag: Option<&str>, revoke: bool) -> Result<()> {
+    let (name, server) = Config::load()?.resolve_server(server_flag)?;
     if revoke {
         match config::load_session(&name)? {
-            Some(s) => match Client::with_token(&site, &s.token)?.logout() {
+            Some(s) => match Client::with_token(&server, &s.token)?.logout() {
                 Ok(()) => {}
                 // Already expired or revoked on the server: nothing left to revoke.
                 Err(e) if e.downcast_ref::<api::ApiError>().is_some_and(|a| matches!(a.status, 401 | 403)) => {}
@@ -260,7 +264,7 @@ fn logout(site_flag: Option<&str>, revoke: bool) -> Result<()> {
 }
 
 #[derive(Serialize)]
-struct SiteRow {
+struct ServerRow {
     name: String,
     url: String,
     app_id: String,
@@ -271,20 +275,20 @@ struct SiteRow {
     cached_subnets: Option<usize>,
 }
 
-fn sites_list(json_out: bool) -> Result<()> {
+fn servers_list(json_out: bool) -> Result<()> {
     let cfg = Config::load()?;
     let mut rows = Vec::new();
-    for (name, site) in &cfg.sites {
+    for (name, server) in &cfg.servers {
         let snap = match cache::load(name)? {
             Loaded::Ok(s) => Some(s),
             _ => None,
         };
-        rows.push(SiteRow {
+        rows.push(ServerRow {
             name: name.clone(),
-            url: site.url.clone(),
-            app_id: site.app_id.clone(),
-            user: site.username.clone(),
-            default: cfg.default_site.as_deref() == Some(name.as_str()),
+            url: server.url.clone(),
+            app_id: server.app_id.clone(),
+            user: server.username.clone(),
+            default: cfg.default_server.as_deref() == Some(name.as_str()),
             signed_in: config::load_session(name)?.is_some(),
             cache_synced_at: snap.as_ref().map(|c| c.synced_at),
             cached_subnets: snap.as_ref().map(|c| c.subnets.len()),
@@ -296,11 +300,11 @@ fn sites_list(json_out: bool) -> Result<()> {
         return Ok(());
     }
     if rows.is_empty() {
-        println!("No sites configured. Run `phpipam login <NAME> --url ... --app-id ... --user ...`.");
+        println!("No servers configured. Run `phpipam login <NAME> --url ... --app-id ... --user ...`.");
         return Ok(());
     }
     let now = cache::now();
-    let mut table = Table::new(&["SITE", "URL", "USER", "DEFAULT", "SIGNED IN", "CACHE"]);
+    let mut table = Table::new(&["SERVER", "URL", "USER", "DEFAULT", "SIGNED IN", "CACHE"]);
     for r in rows {
         let cache = match (r.cache_synced_at, r.cached_subnets) {
             (Some(ts), Some(n)) => format!("{n} subnets, synced {}", output::ago(ts, now)),
@@ -314,8 +318,8 @@ fn sites_list(json_out: bool) -> Result<()> {
     Ok(())
 }
 
-fn cache_sync(site_flag: Option<&str>) -> Result<()> {
-    let (name, client) = signed_in_client(site_flag)?;
+fn cache_sync(server_flag: Option<&str>) -> Result<()> {
+    let (name, client) = signed_in_client(server_flag)?;
     sync_into_cache(&name, &client).map_err(|e| relogin_hint(e, &name))
 }
 
@@ -384,8 +388,8 @@ fn subnet_rows(snap: &Snapshot, section: Option<&str>) -> Result<Vec<SubnetRow>>
         .collect())
 }
 
-fn subnets_list(site_flag: Option<&str>, section: Option<&str>, json_out: bool) -> Result<()> {
-    let (name, _) = Config::load()?.resolve_site(site_flag)?;
+fn subnets_list(server_flag: Option<&str>, section: Option<&str>, json_out: bool) -> Result<()> {
+    let (name, _) = Config::load()?.resolve_server(server_flag)?;
     let snap = load_snapshot(&name)?;
     let rows = subnet_rows(&snap, section)?;
 
@@ -467,8 +471,8 @@ impl Lookup<'_> {
     }
 }
 
-fn ip_find(site_flag: Option<&str>, addr: IpAddr, json_out: bool) -> Result<()> {
-    let (name, client) = signed_in_client(site_flag)?;
+fn ip_find(server_flag: Option<&str>, addr: IpAddr, json_out: bool) -> Result<()> {
+    let (name, client) = signed_in_client(server_flag)?;
     find_ip(&name, &client, addr, json_out).map_err(|e| relogin_hint(e, &name))
 }
 
@@ -551,9 +555,9 @@ mod tests {
 
     #[test]
     fn ip_rows_show_subnet_range_and_section_from_cache() {
-        let site =
-            Site { url: "https://127.0.0.1:9".into(), app_id: "tui".into(), username: "x".into(), ca_file: None };
-        let client = Client::with_token(&site, "unused").unwrap();
+        let server =
+            Server { url: "https://127.0.0.1:9".into(), app_id: "tui".into(), username: "x".into(), ca_file: None };
+        let client = Client::with_token(&server, "unused").unwrap();
         let mut lookup =
             Lookup { client: &client, snap: Some(snapshot()), subnets: HashMap::new(), sections: HashMap::new() };
         let hits: Vec<Address> = data("search_hit");
@@ -561,6 +565,13 @@ mod tests {
         let subnets: Vec<(&str, &str)> = rows.iter().map(|r| (r.subnet.as_str(), r.section.as_str())).collect();
         assert!(subnets.contains(&("10.10.1.0/24", "Customers")));
         assert!(subnets.contains(&("10.10.1.0/24", "Datacenter")));
+    }
+
+    #[test]
+    fn old_site_spellings_still_parse() {
+        let cli = Cli::try_parse_from(["phpipam", "--site", "lab", "sites", "list"]).unwrap();
+        assert_eq!(cli.server.as_deref(), Some("lab"));
+        assert!(matches!(cli.command, Some(Command::Servers { .. })));
     }
 
     #[test]
