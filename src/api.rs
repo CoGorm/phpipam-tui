@@ -5,7 +5,7 @@
 //! Errors keep phpIPAM's own message (for example "Invalid username or password"), because the
 //! HTTP status alone is often misleading: phpIPAM answers a wrong password with a 500.
 
-use crate::config::Site;
+use crate::config::Server;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -54,7 +54,7 @@ struct Envelope {
     data: Value,
 }
 
-/// A configured HTTP agent plus the API base URL for one site.
+/// A configured HTTP agent plus the API base URL for one server.
 pub struct Client {
     agent: Agent,
     base: String,
@@ -63,16 +63,16 @@ pub struct Client {
 
 impl Client {
     /// A client with no token yet (for logging in).
-    pub fn new(site: &Site) -> Result<Self> {
+    pub fn new(server: &Server) -> Result<Self> {
         Ok(Self {
-            agent: agent(site.ca_file.as_deref())?,
-            base: format!("{}/api/{}", site.url.trim_end_matches('/'), site.app_id),
+            agent: agent(server.ca_file.as_deref())?,
+            base: format!("{}/api/{}", server.url.trim_end_matches('/'), server.app_id),
             token: None,
         })
     }
 
-    pub fn with_token(site: &Site, token: &str) -> Result<Self> {
-        let mut c = Self::new(site)?;
+    pub fn with_token(server: &Server, token: &str) -> Result<Self> {
+        let mut c = Self::new(server)?;
         c.token = Some(token.to_owned());
         Ok(c)
     }
@@ -202,7 +202,7 @@ fn read_envelope(mut resp: Response<ureq::Body>, url: &str) -> Result<Value> {
     if resp.status().is_redirection() {
         let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("?").to_owned();
         bail!(
-            "{url} redirected to {to} instead of answering; check that the site URL is phpIPAM's base URL \
+            "{url} redirected to {to} instead of answering; check that the server URL is phpIPAM's base URL \
              (and uses https:// if the server redirects HTTP to HTTPS)"
         );
     }
@@ -238,7 +238,7 @@ fn parse_envelope(status: u16, body: &str) -> Result<Value> {
 
 /// HTTP agent: no redirects (so the token header is never replayed to another host), a timeout,
 /// HTTP errors returned as responses (so phpIPAM's message can be read), and TLS roots from the
-/// system trust store plus the site's optional CA file.
+/// system trust store plus the server's optional CA file.
 fn agent(ca_file: Option<&Path>) -> Result<Agent> {
     let tls = TlsConfig::builder().root_certs(root_certs(ca_file)?).build();
     Ok(Agent::config_builder()
@@ -336,7 +336,7 @@ mod tests {
 
     /// One-shot HTTP server on localhost that answers with a canned response and reports the
     /// request it got.
-    fn serve(status: &str, extra_headers: &str, body: String) -> (Site, std::thread::JoinHandle<String>) {
+    fn serve(status: &str, extra_headers: &str, body: String) -> (Server, std::thread::JoinHandle<String>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -354,19 +354,19 @@ mod tests {
             sock.write_all(resp.as_bytes()).unwrap();
             req
         });
-        let site = Site {
+        let server = Server {
             url: format!("http://127.0.0.1:{port}"),
             app_id: "tui".into(),
             username: "admin".into(),
             ca_file: None,
         };
-        (site, handle)
+        (server, handle)
     }
 
     #[test]
     fn list_sends_token_and_parses_items() {
-        let (site, h) = serve("200 OK", "", fixture("vlans"));
-        let vlans: Vec<crate::model::Vlan> = Client::with_token(&site, "tok123").unwrap().list("vlan/").unwrap();
+        let (server, h) = serve("200 OK", "", fixture("vlans"));
+        let vlans: Vec<crate::model::Vlan> = Client::with_token(&server, "tok123").unwrap().list("vlan/").unwrap();
         assert_eq!(vlans.iter().find(|v| v.id == 3).map(|v| v.number), Some(110));
         let req = h.join().unwrap();
         assert!(req.starts_with("GET /api/tui/vlan/ HTTP/1.1"), "{req}");
@@ -375,16 +375,16 @@ mod tests {
 
     #[test]
     fn phpipam_404_is_an_empty_list() {
-        let (site, h) = serve("404 Not Found", "", fixture("search_miss"));
-        let hits: Vec<Value> = Client::with_token(&site, "t").unwrap().list("addresses/search/10.99.99.99/").unwrap();
+        let (server, h) = serve("404 Not Found", "", fixture("search_miss"));
+        let hits: Vec<Value> = Client::with_token(&server, "t").unwrap().list("addresses/search/10.99.99.99/").unwrap();
         assert!(hits.is_empty());
         h.join().unwrap();
     }
 
     #[test]
     fn login_error_carries_phpipam_message() {
-        let (site, h) = serve("500 Internal Server Error", "", fixture("login_bad_password"));
-        let err = Client::new(&site).unwrap().login("admin", "wrong").unwrap_err();
+        let (server, h) = serve("500 Internal Server Error", "", fixture("login_bad_password"));
+        let err = Client::new(&server).unwrap().login("admin", "wrong").unwrap_err();
         assert!(format!("{err:#}").contains("Invalid username or password"), "{err:#}");
         let req = h.join().unwrap();
         assert!(req.starts_with("POST /api/tui/user/"), "{req}");
@@ -394,17 +394,17 @@ mod tests {
     #[test]
     fn redirects_are_not_followed() {
         // Following would replay the token header to wherever the redirect points.
-        let (site, h) =
+        let (server, h) =
             serve("302 Found", "Location: https://elsewhere.example/index.php?page=login\r\n", String::new());
-        let err = Client::with_token(&site, "secret").unwrap().list::<Value>("sections/").unwrap_err();
+        let err = Client::with_token(&server, "secret").unwrap().list::<Value>("sections/").unwrap_err();
         assert!(err.to_string().contains("redirected to https://elsewhere.example"), "{err:#}");
         h.join().unwrap();
     }
 
     #[test]
     fn get_one_object() {
-        let (site, h) = serve("200 OK", "", fixture("subnet_11"));
-        let s: crate::model::Subnet = Client::with_token(&site, "t").unwrap().get("subnets/11/").unwrap().unwrap();
+        let (server, h) = serve("200 OK", "", fixture("subnet_11"));
+        let s: crate::model::Subnet = Client::with_token(&server, "t").unwrap().get("subnets/11/").unwrap().unwrap();
         assert_eq!(s.cidr(), "10.10.1.0/24");
         h.join().unwrap();
     }

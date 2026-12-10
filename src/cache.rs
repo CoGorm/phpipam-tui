@@ -1,6 +1,6 @@
-//! Per-site snapshot of sections, subnets, folders and VLANs, written by `phpipam cache sync`.
+//! Per-server snapshot of sections, subnets, folders and VLANs, written by `phpipam cache sync`.
 
-use crate::config::{cache_root, validate_site_name, write_private};
+use crate::config::{cache_root, validate_server_name, write_private};
 use crate::model::{Id, Section, Subnet, Vlan};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -51,21 +51,21 @@ pub enum Loaded {
     Ok(Snapshot),
 }
 
-fn path(site: &str) -> Result<PathBuf> {
-    validate_site_name(site)?;
-    Ok(cache_root()?.join(site).join("snapshot.json"))
+fn path(server: &str) -> Result<PathBuf> {
+    validate_server_name(server)?;
+    Ok(cache_root()?.join(server).join("snapshot.json"))
 }
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-pub fn save(site: &str, snap: &Snapshot) -> Result<()> {
-    write_private(&path(site)?, &serde_json::to_vec(snap)?)
+pub fn save(server: &str, snap: &Snapshot) -> Result<()> {
+    write_private(&path(server)?, &serde_json::to_vec(snap)?)
 }
 
-pub fn load(site: &str) -> Result<Loaded> {
-    let p = path(site)?;
+pub fn load(server: &str) -> Result<Loaded> {
+    let p = path(server)?;
     if !p.exists() {
         return Ok(Loaded::Missing);
     }
@@ -76,9 +76,9 @@ pub fn load(site: &str) -> Result<Loaded> {
     }
 }
 
-/// Remove a site's cache (when the site is pointed at a different server).
-pub fn clear(site: &str) -> Result<()> {
-    let p = path(site)?;
+/// Remove a server's cache (when its saved URL or app ID changes).
+pub fn clear(server: &str) -> Result<()> {
+    let p = path(server)?;
     match fs::remove_file(&p) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

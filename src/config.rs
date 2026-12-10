@@ -9,26 +9,29 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// `~/.config/phpipam/config.toml`: sites and the default one. No secrets live here.
+/// `~/.config/phpipam/config.toml`: saved phpIPAM servers and the default one. No secrets live here.
+///
+/// Versions before 0.2 called these "sites" (`default_site`, `[sites.NAME]`). Those keys are
+/// still read, and the file is rewritten with the new keys the first time it is loaded.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Config {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_site: Option<String>,
-    #[serde(default)]
-    pub sites: BTreeMap<String, Site>,
+    #[serde(default, alias = "default_site", skip_serializing_if = "Option::is_none")]
+    pub default_server: Option<String>,
+    #[serde(default, alias = "sites")]
+    pub servers: BTreeMap<String, Server>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Site {
+pub struct Server {
     pub url: String,
     pub app_id: String,
     pub username: String,
-    /// Extra PEM CA certificate(s) to trust for this site, on top of the system trust store.
+    /// Extra PEM CA certificate(s) to trust for this server, on top of the system trust store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_file: Option<PathBuf>,
 }
 
-/// A saved API token for one site. Stored under the local data directory with 0600 permissions.
+/// A saved API token for one server. Stored under the local data directory with 0600 permissions.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Session {
     pub token: String,
@@ -48,14 +51,14 @@ pub fn cache_root() -> Result<PathBuf> {
     Ok(dirs::cache_dir().context("no cache directory on this system")?.join("phpipam"))
 }
 
-/// Site names become file names, so keep them to a safe set of characters.
-pub fn validate_site_name(name: &str) -> Result<()> {
+/// Server names become file names, so keep them to a safe set of characters.
+pub fn validate_server_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 64
         && !name.starts_with('.')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !ok {
-        bail!("invalid site name {name:?}: use letters, digits, '-', '_' or '.', not starting with '.'");
+        bail!("invalid server name {name:?}: use letters, digits, '-', '_' or '.', not starting with '.'");
     }
     Ok(())
 }
@@ -74,9 +77,9 @@ pub fn normalize_url(url: &str) -> Result<String> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
-        .with_context(|| format!("site URL {url:?} must start with https:// (or http://)"))?;
+        .with_context(|| format!("server URL {url:?} must start with https:// (or http://)"))?;
     if rest.is_empty() || rest.contains(['?', '#']) || rest.contains(char::is_whitespace) {
-        bail!("site URL {url:?} should be phpIPAM's base URL, e.g. https://ipam.example.com");
+        bail!("server URL {url:?} should be phpIPAM's base URL, e.g. https://ipam.example.com");
     }
     Ok(url.to_owned())
 }
@@ -95,39 +98,56 @@ impl Config {
             return Ok(Self::default());
         }
         let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        let cfg: Self = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        // Best effort: if the file can't be rewritten, the old keys keep working.
+        if uses_old_keys(&text) && cfg.save_to(path).is_ok() {
+            eprintln!("note: updated {} to the new `servers` keys (was `sites`)", path.display());
+        }
+        Ok(cfg)
     }
 
     pub fn save(&self) -> Result<()> {
-        write_private(&Self::path()?, toml::to_string_pretty(self)?.as_bytes())
+        self.save_to(&Self::path()?)
     }
 
-    /// Pick a site: `--site` / `PHPIPAM_SITE`, then the default, then the only configured site.
-    pub fn resolve_site(&self, explicit: Option<&str>) -> Result<(String, Site)> {
+    fn save_to(&self, path: &Path) -> Result<()> {
+        write_private(path, toml::to_string_pretty(self)?.as_bytes())
+    }
+
+    /// Pick a server: `--server` / `PHPIPAM_SERVER`, then the default, then the only configured server.
+    pub fn resolve_server(&self, explicit: Option<&str>) -> Result<(String, Server)> {
         let name = explicit
             .map(str::to_owned)
-            .or_else(|| self.default_site.clone())
-            .or_else(|| (self.sites.len() == 1).then(|| self.sites.keys().next().cloned()).flatten());
+            .or_else(|| self.default_server.clone())
+            .or_else(|| (self.servers.len() == 1).then(|| self.servers.keys().next().cloned()).flatten());
         let Some(name) = name else {
-            bail!("no site selected; pass --site or run `phpipam login <NAME>` first");
+            bail!("no server selected; pass --server or run `phpipam login <NAME>` first");
         };
-        let site =
-            self.sites.get(&name).with_context(|| format!("unknown site `{name}` (see `phpipam sites list`)"))?.clone();
-        Ok((name, site))
+        let server = self
+            .servers
+            .get(&name)
+            .with_context(|| format!("unknown server `{name}` (see `phpipam servers list`)"))?
+            .clone();
+        Ok((name, server))
     }
 }
 
-fn session_path(site: &str) -> Result<PathBuf> {
-    validate_site_name(site)?;
-    Ok(data_root()?.join("sessions").join(format!("{site}.json")))
+/// Whether a config file still has the pre-0.2 `sites` / `default_site` keys.
+fn uses_old_keys(text: &str) -> bool {
+    toml::from_str::<toml::Table>(text).is_ok_and(|t| t.contains_key("sites") || t.contains_key("default_site"))
 }
 
-pub fn save_session(site: &str, session: &Session) -> Result<()> {
-    write_private(&session_path(site)?, &serde_json::to_vec_pretty(session)?)
+fn session_path(server: &str) -> Result<PathBuf> {
+    validate_server_name(server)?;
+    Ok(data_root()?.join("sessions").join(format!("{server}.json")))
 }
 
-pub fn load_session(site: &str) -> Result<Option<Session>> {
-    let path = session_path(site)?;
+pub fn save_session(server: &str, session: &Session) -> Result<()> {
+    write_private(&session_path(server)?, &serde_json::to_vec_pretty(session)?)
+}
+
+pub fn load_session(server: &str) -> Result<Option<Session>> {
+    let path = session_path(server)?;
     if !path.exists() {
         return Ok(None);
     }
@@ -136,8 +156,8 @@ pub fn load_session(site: &str) -> Result<Option<Session>> {
 }
 
 /// Delete the saved token. Returns whether there was one.
-pub fn remove_session(site: &str) -> Result<bool> {
-    let path = session_path(site)?;
+pub fn remove_session(server: &str) -> Result<bool> {
+    let path = session_path(server)?;
     match fs::remove_file(&path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -196,12 +216,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn site_names_cannot_escape_the_data_dir() {
+    fn server_names_cannot_escape_the_data_dir() {
         for bad in ["", "../x", "a/b", ".hidden", "a\\b", "a b", "..", "x\0"] {
-            assert!(validate_site_name(bad).is_err(), "{bad:?} should be rejected");
+            assert!(validate_server_name(bad).is_err(), "{bad:?} should be rejected");
         }
-        for good in ["lab", "prod-eu", "site_2", "ipam.example.com"] {
-            validate_site_name(good).unwrap();
+        for good in ["lab", "prod-eu", "server_2", "ipam.example.com"] {
+            validate_server_name(good).unwrap();
         }
     }
 
@@ -237,15 +257,20 @@ mod tests {
     }
 
     #[test]
-    fn old_configs_without_ca_file_still_load() {
+    fn old_site_configs_are_migrated_to_servers() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.toml");
-        fs::write(
-            &p,
-            "default_site = \"lab\"\n[sites.lab]\nurl = \"https://x\"\napp_id = \"tui\"\nusername = \"admin\"\n",
-        )
-        .unwrap();
+        // A config written before the rename (and before ca_file existed).
+        let old = "default_site = \"lab\"\n[sites.lab]\nurl = \"https://x\"\napp_id = \"tui\"\nusername = \"admin\"\n";
+        fs::write(&p, old).unwrap();
         let cfg = Config::load_from(&p).unwrap();
-        assert_eq!(cfg.sites["lab"].ca_file, None);
+        assert_eq!(cfg.default_server.as_deref(), Some("lab"));
+        assert_eq!(cfg.servers["lab"].url, "https://x");
+        assert_eq!(cfg.servers["lab"].ca_file, None);
+
+        let rewritten = fs::read_to_string(&p).unwrap();
+        assert!(!uses_old_keys(&rewritten), "{rewritten}");
+        assert!(rewritten.contains("[servers.lab]"), "{rewritten}");
+        assert_eq!(Config::load_from(&p).unwrap().servers["lab"].url, "https://x");
     }
 }
