@@ -270,8 +270,15 @@
       "isPool": 0,
       "tag": 2,
       "threshold": 0,
-      "location": [],
-      "editDate": null,
+      "location": {
+        "id": 1,
+        "name": "Amsterdam DC",
+        "description": "AMS1",
+        "address": "Science Park 1",
+        "lat": null,
+        "long": null
+      },
+      "editDate": "2026-12-10 09:45:52",
       "lastScan": null,
       "lastDiscovery": null
     },
@@ -303,8 +310,15 @@
       "isPool": 0,
       "tag": 2,
       "threshold": 0,
-      "location": [],
-      "editDate": null,
+      "location": {
+        "id": 2,
+        "name": "Branch Utrecht",
+        "description": null,
+        "address": null,
+        "lat": null,
+        "long": null
+      },
+      "editDate": "2026-12-10 09:45:52",
       "lastScan": null,
       "lastDiscovery": null
     },
@@ -336,8 +350,15 @@
       "isPool": 0,
       "tag": 2,
       "threshold": 0,
-      "location": [],
-      "editDate": null,
+      "location": {
+        "id": 1,
+        "name": "Amsterdam DC",
+        "description": "AMS1",
+        "address": "Science Park 1",
+        "lat": null,
+        "long": null
+      },
+      "editDate": "2026-12-10 09:45:52",
       "lastScan": null,
       "lastDiscovery": null
     },
@@ -369,11 +390,18 @@
       "isPool": 0,
       "tag": 2,
       "threshold": 0,
-      "location": [],
-      "editDate": null,
+      "location": {
+        "id": 1,
+        "name": "Amsterdam DC",
+        "description": "AMS1",
+        "address": "Science Park 1",
+        "lat": null,
+        "long": null
+      },
+      "editDate": "2026-12-10 09:45:52",
       "lastScan": null,
       "lastDiscovery": null
     }
   ],
-  "time": 0.002
+  "time": 0.003
 }

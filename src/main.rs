@@ -3,6 +3,7 @@ mod cache;
 mod config;
 mod model;
 mod output;
+mod readonly;
 mod tui;
 
 use anyhow::{Context, Result, bail};
@@ -10,7 +11,7 @@ use api::Client;
 use cache::{Loaded, Snapshot};
 use clap::{Parser, Subcommand};
 use config::{Config, Server};
-use model::{Address, Id, Section, Subnet, Vlan};
+use model::{Address, Id, Location, Section, Subnet, Vlan};
 use output::Table;
 use serde::Serialize;
 use std::{collections::HashMap, net::IpAddr, path::PathBuf, process::ExitCode};
@@ -67,6 +68,11 @@ enum Command {
         #[command(subcommand)]
         action: CacheCmd,
     },
+    /// List phpIPAM locations (physical sites) from the local cache
+    Locations {
+        #[command(subcommand)]
+        action: LocationsCmd,
+    },
     /// Query subnets
     Subnets {
         #[command(subcommand)]
@@ -92,8 +98,17 @@ enum ServersCmd {
 
 #[derive(Subcommand)]
 enum CacheCmd {
-    /// Download sections, subnets, folders and VLANs for the server into the local cache
+    /// Download sections, subnets, folders, VLANs and locations for the server into the local cache
     Sync,
+}
+
+#[derive(Subcommand)]
+enum LocationsCmd {
+    /// List locations with how many cached subnets are at each
+    List {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -103,6 +118,9 @@ enum SubnetsCmd {
         /// Only subnets in this section (name, case-insensitive)
         #[arg(long)]
         section: Option<String>,
+        /// Only subnets at this phpIPAM location (name, case-insensitive)
+        #[arg(long)]
+        location: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -139,8 +157,9 @@ fn run() -> Result<()> {
         Some(Command::Logout { revoke }) => logout(server, revoke),
         Some(Command::Servers { action: ServersCmd::List { json } }) => servers_list(json),
         Some(Command::Cache { action: CacheCmd::Sync }) => cache_sync(server),
-        Some(Command::Subnets { action: SubnetsCmd::List { section, json } }) => {
-            subnets_list(server, section.as_deref(), json)
+        Some(Command::Locations { action: LocationsCmd::List { json } }) => locations_list(server, json),
+        Some(Command::Subnets { action: SubnetsCmd::List { section, location, json } }) => {
+            subnets_list(server, section.as_deref(), location.as_deref(), json)
         }
         Some(Command::Ip { action: IpCmd::Find { addr, json } }) => ip_find(server, addr, json),
     }
@@ -331,14 +350,16 @@ fn sync_into_cache(name: &str, client: &Client) -> Result<()> {
         subnets: client.list("subnets/")?,
         folders: client.list("folders/")?,
         vlans: client.list("vlan/")?,
+        locations: client.list("tools/locations/")?,
     };
     cache::save(name, &snap)?;
     println!(
-        "Synced `{name}`: {} sections, {} subnets, {} folders, {} VLANs.",
+        "Synced `{name}`: {} sections, {} subnets, {} folders, {} VLANs, {} locations.",
         snap.sections.len(),
         snap.subnets.len(),
         snap.folders.len(),
-        snap.vlans.len()
+        snap.vlans.len(),
+        snap.locations.len()
     );
     Ok(())
 }
@@ -352,11 +373,15 @@ struct SubnetRow {
     vlan: Option<Id>,
     vlan_name: Option<String>,
     master_subnet_id: Option<Id>,
+    /// phpIPAM location name, empty when the subnet has none.
+    location: String,
     description: String,
 }
 
-/// Subnet rows from the cache, optionally limited to one section (by name, any case).
-fn subnet_rows(snap: &Snapshot, section: Option<&str>) -> Result<Vec<SubnetRow>> {
+/// Subnet rows from the cache, optionally limited to one section and/or one location (by name,
+/// any case).
+fn subnet_rows(snap: &Snapshot, section: Option<&str>, location: Option<&str>) -> Result<Vec<SubnetRow>> {
+    let at: Option<Vec<Id>> = location.map(|l| snap.location_ids(l)).transpose()?;
     let wanted: Option<Vec<Id>> = match section {
         None => None,
         Some(want) => {
@@ -373,6 +398,7 @@ fn subnet_rows(snap: &Snapshot, section: Option<&str>) -> Result<Vec<SubnetRow>>
         .subnets
         .iter()
         .filter(|sn| wanted.as_ref().is_none_or(|ids| ids.contains(&sn.section_id)))
+        .filter(|sn| at.as_ref().is_none_or(|ids| sn.location.is_some_and(|l| ids.contains(&l))))
         .map(|sn| {
             let vlan: Option<&Vlan> = sn.vlan_id.and_then(|id| snap.vlan(id));
             SubnetRow {
@@ -382,16 +408,22 @@ fn subnet_rows(snap: &Snapshot, section: Option<&str>) -> Result<Vec<SubnetRow>>
                 vlan: vlan.map(|v| v.number),
                 vlan_name: vlan.map(|v| v.name.clone()),
                 master_subnet_id: sn.master_subnet_id,
+                location: sn.location.and_then(|id| snap.location(id)).map(|l| l.name.clone()).unwrap_or_default(),
                 description: sn.description.clone(),
             }
         })
         .collect())
 }
 
-fn subnets_list(server_flag: Option<&str>, section: Option<&str>, json_out: bool) -> Result<()> {
+fn subnets_list(
+    server_flag: Option<&str>,
+    section: Option<&str>,
+    location: Option<&str>,
+    json_out: bool,
+) -> Result<()> {
     let (name, _) = Config::load()?.resolve_server(server_flag)?;
     let snap = load_snapshot(&name)?;
-    let rows = subnet_rows(&snap, section)?;
+    let rows = subnet_rows(&snap, section, location)?;
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&rows)?);
@@ -401,10 +433,54 @@ fn subnets_list(server_flag: Option<&str>, section: Option<&str>, json_out: bool
         println!("No subnets found in the cache for `{name}`.");
         return Ok(());
     }
-    let mut table = Table::new(&["ID", "SUBNET", "SECTION", "VLAN", "DESCRIPTION"]);
+    let mut table = Table::new(&["ID", "SUBNET", "SECTION", "LOCATION", "VLAN", "DESCRIPTION"]);
     for r in rows {
         let vlan = r.vlan.map(|n| n.to_string()).unwrap_or_default();
-        table.row(vec![r.id.to_string(), r.subnet, r.section, vlan, r.description]);
+        table.row(vec![r.id.to_string(), r.subnet, r.section, r.location, vlan, r.description]);
+    }
+    table.print();
+    Ok(())
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+struct LocationRow {
+    id: Id,
+    name: String,
+    address: String,
+    description: String,
+    /// Cached subnets whose location is this one.
+    subnets: usize,
+}
+
+fn location_rows(snap: &Snapshot) -> Vec<LocationRow> {
+    snap.locations
+        .iter()
+        .map(|l| LocationRow {
+            id: l.id,
+            name: l.name.clone(),
+            address: l.address.clone(),
+            description: l.description.clone(),
+            subnets: snap.subnets.iter().filter(|s| s.location == Some(l.id)).count(),
+        })
+        .collect()
+}
+
+fn locations_list(server_flag: Option<&str>, json_out: bool) -> Result<()> {
+    let (name, _) = Config::load()?.resolve_server(server_flag)?;
+    let snap = load_snapshot(&name)?;
+    let rows = location_rows(&snap);
+
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if rows.is_empty() {
+        println!("No locations in the cache for `{name}` (phpIPAM: Administration > Locations).");
+        return Ok(());
+    }
+    let mut table = Table::new(&["ID", "LOCATION", "SUBNETS", "ADDRESS", "DESCRIPTION"]);
+    for r in rows {
+        table.row(vec![r.id.to_string(), r.name, r.subnets.to_string(), r.address, r.description]);
     }
     table.print();
     Ok(())
@@ -420,14 +496,17 @@ struct IpRow {
     /// CIDR of the subnet the address is in, e.g. `10.10.1.0/24`.
     subnet: String,
     section: String,
+    /// The address's own phpIPAM location, or else its subnet's.
+    location: String,
 }
 
-/// Looks up subnets and sections for `ip find`: the cache first, then the live API.
+/// Looks up subnets, sections and locations for `ip find`: the cache first, then the live API.
 struct Lookup<'a> {
     client: &'a Client,
     snap: Option<Snapshot>,
     subnets: HashMap<Id, Option<Subnet>>,
     sections: HashMap<Id, Option<Section>>,
+    locations: HashMap<Id, Option<Location>>,
 }
 
 impl Lookup<'_> {
@@ -453,10 +532,25 @@ impl Lookup<'_> {
         Ok(self.sections[&id].clone())
     }
 
+    fn location(&mut self, id: Id) -> Result<Option<Location>> {
+        if let Some(l) = self.snap.as_ref().and_then(|c| c.location(id)) {
+            return Ok(Some(l.clone()));
+        }
+        if !self.locations.contains_key(&id) {
+            let l = self.client.get::<Location>(&format!("tools/locations/{id}/"))?;
+            self.locations.insert(id, l);
+        }
+        Ok(self.locations[&id].clone())
+    }
+
     fn row(&mut self, a: Address) -> Result<IpRow> {
         let subnet = self.subnet(a.subnet_id)?;
         let section = match &subnet {
             Some(s) => self.section(s.section_id)?.map(|s| s.name).unwrap_or_default(),
+            None => String::new(),
+        };
+        let location = match a.location.or(subnet.as_ref().and_then(|s| s.location)) {
+            Some(id) => self.location(id)?.map(|l| l.name).unwrap_or_default(),
             None => String::new(),
         };
         Ok(IpRow {
@@ -467,6 +561,7 @@ impl Lookup<'_> {
             subnet_id: a.subnet_id,
             subnet: subnet.map(|s| s.cidr()).unwrap_or_default(),
             section,
+            location,
         })
     }
 }
@@ -483,7 +578,8 @@ fn find_ip(name: &str, client: &Client, addr: IpAddr, json_out: bool) -> Result<
         Loaded::Ok(s) => Some(s),
         _ => None,
     };
-    let mut lookup = Lookup { client, snap, subnets: HashMap::new(), sections: HashMap::new() };
+    let mut lookup =
+        Lookup { client, snap, subnets: HashMap::new(), sections: HashMap::new(), locations: HashMap::new() };
     let rows = hits.into_iter().map(|a| lookup.row(a)).collect::<Result<Vec<_>>>()?;
 
     if json_out {
@@ -494,9 +590,9 @@ fn find_ip(name: &str, client: &Client, addr: IpAddr, json_out: bool) -> Result<
         println!("{addr} not found in `{name}`.");
         return Ok(());
     }
-    let mut table = Table::new(&["IP", "HOSTNAME", "SUBNET", "SECTION", "MAC", "DESCRIPTION"]);
+    let mut table = Table::new(&["IP", "HOSTNAME", "SUBNET", "SECTION", "LOCATION", "MAC", "DESCRIPTION"]);
     for r in rows {
-        table.row(vec![r.ip, r.hostname, r.subnet, r.section, r.mac, r.description]);
+        table.row(vec![r.ip, r.hostname, r.subnet, r.section, r.location, r.mac, r.description]);
     }
     table.print();
     Ok(())
@@ -523,6 +619,7 @@ mod tests {
             subnets: data("subnets"),
             folders: data("folders"),
             vlans: data("vlans"),
+            locations: data("locations"),
         }
     }
 
@@ -538,7 +635,7 @@ mod tests {
 
     #[test]
     fn vlan_column_shows_the_vlan_number_not_the_row_id() {
-        let rows = subnet_rows(&snapshot(), Some("datacenter")).unwrap();
+        let rows = subnet_rows(&snapshot(), Some("datacenter"), None).unwrap();
         let lan = rows.iter().find(|r| r.subnet == "10.10.1.0/24").unwrap();
         // vlanId 3 is the row for VLAN 110 "servers".
         assert_eq!(lan.vlan, Some(110));
@@ -549,7 +646,7 @@ mod tests {
 
     #[test]
     fn section_filter_rejects_unknown_names() {
-        let err = subnet_rows(&snapshot(), Some("nope")).unwrap_err().to_string();
+        let err = subnet_rows(&snapshot(), Some("nope"), None).unwrap_err().to_string();
         assert!(err.contains("Datacenter"), "{err}");
     }
 
@@ -558,13 +655,66 @@ mod tests {
         let server =
             Server { url: "https://127.0.0.1:9".into(), app_id: "tui".into(), username: "x".into(), ca_file: None };
         let client = Client::with_token(&server, "unused").unwrap();
-        let mut lookup =
-            Lookup { client: &client, snap: Some(snapshot()), subnets: HashMap::new(), sections: HashMap::new() };
+        let mut lookup = Lookup {
+            client: &client,
+            snap: Some(snapshot()),
+            subnets: HashMap::new(),
+            sections: HashMap::new(),
+            locations: HashMap::new(),
+        };
         let hits: Vec<Address> = data("search_hit");
         let rows: Vec<IpRow> = hits.into_iter().map(|a| lookup.row(a).unwrap()).collect();
         let subnets: Vec<(&str, &str)> = rows.iter().map(|r| (r.subnet.as_str(), r.section.as_str())).collect();
         assert!(subnets.contains(&("10.10.1.0/24", "Customers")));
         assert!(subnets.contains(&("10.10.1.0/24", "Datacenter")));
+
+        // In the recorded data, the Customers hit has its own location (Branch Utrecht) and the
+        // Datacenter hit has none, so it takes its subnet's (Amsterdam DC).
+        let loc = |section: &str| rows.iter().find(|r| r.section == section).unwrap().location.clone();
+        assert_eq!(loc("Customers"), "Branch Utrecht");
+        assert_eq!(loc("Datacenter"), "Amsterdam DC");
+    }
+
+    #[test]
+    fn subnets_filter_by_location() {
+        let snap = snapshot();
+        let ams = subnet_rows(&snap, None, Some("amsterdam dc")).unwrap();
+        let mut cidrs: Vec<&str> = ams.iter().map(|r| r.subnet.as_str()).collect();
+        cidrs.sort();
+        assert_eq!(cidrs, ["10.10.0.0/16", "10.10.1.0/24", "2001:db8:10::/64"]);
+        assert!(ams.iter().all(|r| r.location == "Amsterdam DC"));
+
+        // Combined with a section filter.
+        let branch = subnet_rows(&snap, Some("Branch Offices"), Some("Branch Utrecht")).unwrap();
+        assert_eq!(branch.len(), 1);
+        assert_eq!(branch[0].subnet, "10.20.0.0/24");
+        assert!(subnet_rows(&snap, Some("Datacenter"), Some("Branch Utrecht")).unwrap().is_empty());
+
+        // Subnets with no location still list, with an empty location.
+        let all = subnet_rows(&snap, None, None).unwrap();
+        assert_eq!(all.iter().find(|r| r.id == 2).unwrap().location, "");
+    }
+
+    #[test]
+    fn unknown_location_lists_the_real_ones() {
+        let err = subnet_rows(&snapshot(), None, Some("Rotterdam")).unwrap_err().to_string();
+        assert!(err.contains("Amsterdam DC") && err.contains("Branch Utrecht"), "{err}");
+    }
+
+    #[test]
+    fn location_rows_count_subnets() {
+        let rows = location_rows(&snapshot());
+        let count = |name: &str| rows.iter().find(|r| r.name == name).unwrap().subnets;
+        assert_eq!(count("Amsterdam DC"), 3);
+        assert_eq!(count("Branch Utrecht"), 1);
+        assert_eq!(rows.iter().find(|r| r.name == "Amsterdam DC").unwrap().address, "Science Park 1");
+    }
+
+    #[test]
+    fn single_subnet_get_has_location_as_bare_id() {
+        // `subnets/{id}/` sends the location as an id; the list endpoint sends the object.
+        let s: Subnet = data("subnet_11");
+        assert_eq!(s.location, Some(1));
     }
 
     #[test]

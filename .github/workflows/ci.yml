@@ -14,3 +14,15 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+  readonly-live:
+    # Runs every command against a real phpIPAM and fails if any data changes or any request
+    # other than an allowed read, sign-in or token revoke reaches the server.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build
+      - run: dev/phpipam/setup.sh
+      - run: dev/phpipam/readonly-check.sh target/debug/phpipam
+      - if: failure()
+        run: docker compose -f dev/phpipam/compose.yml logs

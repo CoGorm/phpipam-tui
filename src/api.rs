@@ -4,8 +4,12 @@
 //! `{"code": 200, "success": true, "data": ...}` or `{"code": 500, "success": false, "message": "..."}`.
 //! Errors keep phpIPAM's own message (for example "Invalid username or password"), because the
 //! HTTP status alone is often misleading: phpIPAM answers a wrong password with a 500.
+//!
+//! All requests go through [`Client::send`], which enforces the read-only allowlist in
+//! [`crate::readonly`] before anything reaches the network.
 
 use crate::config::Server;
+use crate::readonly::{self, Method};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -14,7 +18,7 @@ use serde_json::Value;
 use std::{fmt, fs, path::Path, sync::Arc, time::Duration};
 use ureq::{
     Agent,
-    http::Response,
+    http::{Request, Response},
     tls::{Certificate, PemItem, RootCerts, TlsConfig},
 };
 
@@ -77,21 +81,27 @@ impl Client {
         Ok(c)
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("{}/{}", self.base, path.trim_start_matches('/'))
+    /// The one place an HTTP request is made. It refuses anything [`readonly::check`] does not
+    /// allow, sends the saved token (or the given basic-auth header for sign-in), and returns the
+    /// envelope's `data`.
+    fn send(&self, method: Method, path: &str, basic_auth: Option<&str>) -> Result<Value> {
+        readonly::check(method, path)?;
+        let url = format!("{}/{}", self.base, path);
+        let mut req = Request::builder().method(method.as_str()).uri(&url);
+        if let Some(auth) = basic_auth {
+            req = req.header("Authorization", auth);
+        } else if let Some(t) = &self.token {
+            req = req.header("token", t);
+        }
+        let req = req.body(()).with_context(|| format!("building {method} {url}"))?;
+        let resp = self.agent.run(req).map_err(|e| transport_error(e, method.as_str(), &url))?;
+        read_envelope(resp, &url)
     }
 
     /// Sign in with HTTP basic auth and return `(token, expires)`.
     pub fn login(&self, username: &str, password: &str) -> Result<(String, String)> {
-        let url = self.url("user/");
         let auth = format!("Basic {}", STANDARD.encode(format!("{username}:{password}")));
-        let resp = self
-            .agent
-            .post(&url)
-            .header("Authorization", &auth)
-            .send_empty()
-            .map_err(|e| transport_error(e, "POST", &url))?;
-        let data = read_envelope(resp, &url).map_err(login_hint)?;
+        let data = self.send(Method::Post, readonly::USER_ENDPOINT, Some(&auth)).map_err(login_hint)?;
         let token = data.get("token").and_then(Value::as_str).context("login response had no token")?.to_owned();
         let expires = data.get("expires").and_then(Value::as_str).unwrap_or_default().to_owned();
         Ok((token, expires))
@@ -100,26 +110,12 @@ impl Client {
     /// Revoke the token on the server. phpIPAM keeps one token per user, so this also signs out
     /// any other API client using the same account.
     pub fn logout(&self) -> Result<()> {
-        let url = self.url("user/");
-        let req = self.agent.delete(&url);
-        let req = match &self.token {
-            Some(t) => req.header("token", t),
-            None => req,
-        };
-        let resp = req.call().map_err(|e| transport_error(e, "DELETE", &url))?;
-        read_envelope(resp, &url)?;
+        self.send(Method::Delete, readonly::USER_ENDPOINT, None)?;
         Ok(())
     }
 
     fn get_data(&self, path: &str) -> Result<Value> {
-        let url = self.url(path);
-        let req = self.agent.get(&url);
-        let req = match &self.token {
-            Some(t) => req.header("token", t),
-            None => req,
-        };
-        let resp = req.call().map_err(|e| transport_error(e, "GET", &url))?;
-        read_envelope(resp, &url)
+        self.send(Method::Get, path, None)
     }
 
     /// GET a collection. phpIPAM answers "nothing found" with a 404 envelope, which becomes an
@@ -399,6 +395,31 @@ mod tests {
         let err = Client::with_token(&server, "secret").unwrap().list::<Value>("sections/").unwrap_err();
         assert!(err.to_string().contains("redirected to https://elsewhere.example"), "{err:#}");
         h.join().unwrap();
+    }
+
+    #[test]
+    fn refused_requests_never_reach_the_network() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = Server {
+            url: format!("http://127.0.0.1:{port}"),
+            app_id: "tui".into(),
+            username: "a".into(),
+            ca_file: None,
+        };
+        let c = Client::with_token(&server, "t").unwrap();
+
+        let err = c.list::<Value>("addresses/15/ping/").unwrap_err();
+        assert!(err.to_string().contains("read-only"), "{err:#}");
+        assert!(c.get::<Value>("subnets/11/../../addresses/15/ping/").is_err());
+        assert!(c.send(Method::Post, "subnets/", None).is_err());
+        assert!(c.send(Method::Delete, "subnets/11/", None).is_err());
+
+        match listener.accept() {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            other => panic!("a refused request opened a connection: {other:?}"),
+        }
     }
 
     #[test]

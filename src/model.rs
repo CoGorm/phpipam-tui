@@ -45,6 +45,9 @@ pub struct Subnet {
     pub description: String,
     #[serde(default, rename = "isFolder", deserialize_with = "flag")]
     pub is_folder: bool,
+    /// phpIPAM location (Administration > Locations) the subnet is at.
+    #[serde(default, deserialize_with = "location_ref")]
+    pub location: Option<Id>,
 }
 
 impl Subnet {
@@ -83,6 +86,23 @@ pub struct Address {
     pub mac: String,
     #[serde(default, deserialize_with = "text")]
     pub description: String,
+    /// The address's own location. Often unset, in which case its subnet's location applies.
+    #[serde(default, deserialize_with = "location_ref")]
+    pub location: Option<Id>,
+}
+
+/// A phpIPAM location (a physical site), from `/tools/locations/`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Location {
+    #[serde(deserialize_with = "id")]
+    pub id: Id,
+    #[serde(default, deserialize_with = "text")]
+    pub name: String,
+    #[serde(default, deserialize_with = "text")]
+    pub description: String,
+    /// Street address.
+    #[serde(default, deserialize_with = "text")]
+    pub address: String,
 }
 
 /// Number or numeric string to `u64`; `null`, `""` and `0` to `None`.
@@ -119,6 +139,18 @@ fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
         Value::Bool(b) => b,
         other => lenient_u64(&other).map_err(serde::de::Error::custom)?.unwrap_or(0) != 0,
     })
+}
+
+/// A location reference. phpIPAM sends it in three shapes: the whole location object in subnet
+/// lists, a bare id from `subnets/{id}/` and on addresses, and `[]` or `null` when unset.
+fn location_ref<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Id>, D::Error> {
+    match Value::deserialize(d)? {
+        Value::Object(o) => lenient_u64(o.get("id").unwrap_or(&Value::Null))
+            .map(|n| n.filter(|&n| n != 0))
+            .map_err(serde::de::Error::custom),
+        Value::Array(a) if a.is_empty() => Ok(None),
+        other => lenient_u64(&other).map(|n| n.filter(|&n| n != 0)).map_err(serde::de::Error::custom),
+    }
 }
 
 /// String, number or null as text (null becomes empty).
@@ -169,6 +201,23 @@ mod tests {
         .unwrap();
         assert!(folder.is_folder);
         assert_eq!(folder.mask, None);
+    }
+
+    #[test]
+    fn location_accepts_every_shape_phpipam_sends() {
+        let base = json!({"id": 1, "subnet": "10.0.0.0", "mask": "8", "sectionId": 1});
+        let with = |loc: Value| {
+            let mut v = base.clone();
+            v["location"] = loc;
+            serde_json::from_value::<Subnet>(v).unwrap().location
+        };
+        assert_eq!(with(json!({"id": 2, "name": "Branch Utrecht", "lat": null})), Some(2));
+        assert_eq!(with(json!(2)), Some(2));
+        assert_eq!(with(json!("2")), Some(2));
+        assert_eq!(with(json!([])), None);
+        assert_eq!(with(json!(null)), None);
+        assert_eq!(with(json!(0)), None);
+        assert_eq!(serde_json::from_value::<Subnet>(base).unwrap().location, None);
     }
 
     #[test]

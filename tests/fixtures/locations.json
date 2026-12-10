@@ -1,0 +1,23 @@
+{
+  "code": 200,
+  "success": true,
+  "data": [
+    {
+      "id": 1,
+      "name": "Amsterdam DC",
+      "description": "AMS1",
+      "address": "Science Park 1",
+      "lat": null,
+      "long": null
+    },
+    {
+      "id": 2,
+      "name": "Branch Utrecht",
+      "description": null,
+      "address": null,
+      "lat": null,
+      "long": null
+    }
+  ],
+  "time": 0.002
+}

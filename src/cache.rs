@@ -1,7 +1,7 @@
 //! Per-server snapshot of sections, subnets, folders and VLANs, written by `phpipam cache sync`.
 
 use crate::config::{cache_root, validate_server_name, write_private};
-use crate::model::{Id, Section, Subnet, Vlan};
+use crate::model::{Id, Location, Section, Subnet, Vlan};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,7 +11,7 @@ use std::{
 };
 
 /// Bumped when the snapshot layout changes; older snapshots are ignored until the next sync.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -26,6 +26,9 @@ pub struct Snapshot {
     pub folders: Vec<Subnet>,
     #[serde(default)]
     pub vlans: Vec<Vlan>,
+    /// phpIPAM locations (physical sites). Subnets point at them through `Subnet::location`.
+    #[serde(default)]
+    pub locations: Vec<Location>,
 }
 
 impl Snapshot {
@@ -35,6 +38,25 @@ impl Snapshot {
 
     pub fn vlan(&self, id: Id) -> Option<&Vlan> {
         self.vlans.iter().find(|v| v.id == id)
+    }
+
+    pub fn location(&self, id: Id) -> Option<&Location> {
+        self.locations.iter().find(|l| l.id == id)
+    }
+
+    /// Ids of the locations whose name matches (any case), or an error listing the names.
+    pub fn location_ids(&self, name: &str) -> anyhow::Result<Vec<Id>> {
+        let ids: Vec<Id> = self.locations.iter().filter(|l| l.name.eq_ignore_ascii_case(name)).map(|l| l.id).collect();
+        if ids.is_empty() {
+            if self.locations.is_empty() {
+                anyhow::bail!(
+                    "no locations in the cache; add them in phpIPAM under Administration > Locations, then run `phpipam cache sync`"
+                );
+            }
+            let names: Vec<&str> = self.locations.iter().map(|l| l.name.as_str()).collect();
+            anyhow::bail!("no location named {name:?}; locations are: {}", names.join(", "));
+        }
+        Ok(ids)
     }
 
     /// A subnet or folder by id.
