@@ -1,0 +1,29 @@
+{
+  "code": 200,
+  "success": true,
+  "data": [
+    {
+      "id": 13,
+      "subnetId": 9,
+      "ip": "2001:db8:10::10",
+      "is_gateway": 0,
+      "description": null,
+      "hostname": "web01.dc",
+      "mac": null,
+      "owner": null,
+      "tag": 2,
+      "deviceId": null,
+      "location": null,
+      "port": null,
+      "note": null,
+      "lastSeen": "1970-01-01 00:00:01",
+      "excludePing": 0,
+      "PTRignore": 0,
+      "PTR": 0,
+      "firewallAddressObject": null,
+      "editDate": null,
+      "customer_id": null
+    }
+  ],
+  "time": 0.002
+}

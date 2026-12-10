@@ -1,0 +1,51 @@
+{
+  "code": 200,
+  "success": true,
+  "data": [
+    {
+      "id": 11,
+      "subnetId": 3,
+      "ip": "10.10.1.10",
+      "is_gateway": 0,
+      "description": "web server",
+      "hostname": "web01.dc",
+      "mac": "00:11:22:33:44:55",
+      "owner": null,
+      "tag": 2,
+      "deviceId": null,
+      "location": null,
+      "port": null,
+      "note": null,
+      "lastSeen": "1970-01-01 00:00:01",
+      "excludePing": 0,
+      "PTRignore": 0,
+      "PTR": 0,
+      "firewallAddressObject": null,
+      "editDate": null,
+      "customer_id": null
+    },
+    {
+      "id": 15,
+      "subnetId": 11,
+      "ip": "10.10.1.10",
+      "is_gateway": 0,
+      "description": null,
+      "hostname": "web01.dc",
+      "mac": "00:11:22:33:44:56",
+      "owner": null,
+      "tag": 2,
+      "deviceId": null,
+      "location": null,
+      "port": null,
+      "note": null,
+      "lastSeen": "1970-01-01 00:00:01",
+      "excludePing": 0,
+      "PTRignore": 0,
+      "PTR": 0,
+      "firewallAddressObject": null,
+      "editDate": null,
+      "customer_id": null
+    }
+  ],
+  "time": 0.002
+}

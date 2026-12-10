@@ -1,0 +1,43 @@
+{
+  "code": 200,
+  "success": true,
+  "data": [
+    {
+      "vlanId": 1,
+      "domainId": 1,
+      "name": "IPv6 private 1",
+      "number": 2001,
+      "description": "IPv6 private 1 subnets",
+      "editDate": null,
+      "customer_id": null
+    },
+    {
+      "vlanId": 2,
+      "domainId": 1,
+      "name": "Servers DMZ",
+      "number": 4001,
+      "description": "DMZ public",
+      "editDate": null,
+      "customer_id": null
+    },
+    {
+      "vlanId": 3,
+      "domainId": 1,
+      "name": "servers",
+      "number": 110,
+      "description": null,
+      "editDate": null,
+      "customer_id": null
+    },
+    {
+      "vlanId": 4,
+      "domainId": 1,
+      "name": "users",
+      "number": 220,
+      "description": null,
+      "editDate": null,
+      "customer_id": null
+    }
+  ],
+  "time": 0.002
+}

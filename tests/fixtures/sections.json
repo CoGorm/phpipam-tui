@@ -1,0 +1,71 @@
+{
+  "code": 200,
+  "success": true,
+  "data": [
+    {
+      "id": 2,
+      "name": "IPv6",
+      "description": "Section for IPv6 addresses",
+      "masterSection": 0,
+      "permissions": "{\"3\":\"1\",\"2\":\"2\"}",
+      "strictMode": "1",
+      "subnetOrdering": null,
+      "order": null,
+      "editDate": null,
+      "showSubnet": 1,
+      "showVLAN": 0,
+      "showVRF": 0,
+      "showSupernetOnly": 0,
+      "DNS": null
+    },
+    {
+      "id": 1,
+      "name": "Customers",
+      "description": "Section for customers",
+      "masterSection": 0,
+      "permissions": "{\"3\":\"1\",\"2\":\"2\"}",
+      "strictMode": "1",
+      "subnetOrdering": null,
+      "order": null,
+      "editDate": null,
+      "showSubnet": 1,
+      "showVLAN": 0,
+      "showVRF": 0,
+      "showSupernetOnly": 0,
+      "DNS": null
+    },
+    {
+      "id": 3,
+      "name": "Datacenter",
+      "description": "Main DC",
+      "masterSection": 0,
+      "permissions": null,
+      "strictMode": "1",
+      "subnetOrdering": null,
+      "order": null,
+      "editDate": null,
+      "showSubnet": 1,
+      "showVLAN": 0,
+      "showVRF": 0,
+      "showSupernetOnly": 0,
+      "DNS": null
+    },
+    {
+      "id": 4,
+      "name": "Branch Offices",
+      "description": "WAN sites",
+      "masterSection": 0,
+      "permissions": null,
+      "strictMode": "1",
+      "subnetOrdering": null,
+      "order": null,
+      "editDate": null,
+      "showSubnet": 1,
+      "showVLAN": 0,
+      "showVRF": 0,
+      "showSupernetOnly": 0,
+      "DNS": null
+    }
+  ],
+  "time": 0.002
+}
