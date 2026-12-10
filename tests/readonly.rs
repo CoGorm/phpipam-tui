@@ -38,6 +38,8 @@ fn respond(method: &str, path: &str) -> (u16, String) {
         ("GET", ["vlan"]) => ok("vlans"),
         ("GET", ["tools", "locations"]) => ok("locations"),
         ("GET", ["tools", "locations", id]) if digits(id) => ok("location_1"),
+        ("GET", ["addresses"]) => ok("addresses"),
+        ("GET", ["addresses", "tags"]) => ok("tags"),
         ("GET", ["addresses", "search", "10.10.1.10"]) => ok("search_hit"),
         ("GET", ["addresses", "search", _]) => (404, fixture("search_miss")),
         _ => (400, r#"{"code":400,"success":false,"message":"mock: unexpected request"}"#.to_owned()),
@@ -135,7 +137,15 @@ fn every_command_only_reads() {
     ok(h, &["subnets", "list"]);
     ok(h, &["subnets", "list", "--section", "Datacenter", "--location", "Amsterdam DC", "--json"]);
     ok(h, &["ip", "find", "10.10.1.10", "--json"]);
-    ok(h, &["tui"]);
+    // Without a terminal the TUI refuses to start, before any request. With one, it makes no
+    // requests of its own: it signs in and syncs through the same code as `login` and
+    // `cache sync` above (src/sync.rs). dev/phpipam/readonly-check.sh drives it in a real
+    // terminal against a real phpIPAM.
+    let before = mock.seen.lock().unwrap().len();
+    let out = phpipam(h, &["tui"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("needs a terminal"));
+    assert_eq!(mock.seen.lock().unwrap().len(), before, "the TUI sent requests without a terminal");
     ok(h, &["logout"]);
     ok(h, &["login", "lab"]);
     ok(h, &["logout", "--revoke"]);
@@ -149,6 +159,8 @@ fn every_command_only_reads() {
         "/api/tui/folders/",
         "/api/tui/vlan/",
         "/api/tui/tools/locations/",
+        "/api/tui/addresses/",
+        "/api/tui/addresses/tags/",
         "/api/tui/addresses/search/10.10.1.10/",
         "/api/tui/addresses/search/10.99.99.99/",
     ]

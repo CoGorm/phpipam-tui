@@ -1,7 +1,8 @@
-//! Per-server snapshot of sections, subnets, folders and VLANs, written by `phpipam cache sync`.
+//! Per-server snapshot of sections, subnets, folders, VLANs, locations and addresses, written by
+//! `phpipam cache sync` and by the TUI.
 
 use crate::config::{cache_root, validate_server_name, write_private};
-use crate::model::{Id, Location, Section, Subnet, Vlan};
+use crate::model::{Address, Id, Location, Section, Subnet, Tag, Vlan};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,7 +12,7 @@ use std::{
 };
 
 /// Bumped when the snapshot layout changes; older snapshots are ignored until the next sync.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -29,6 +30,12 @@ pub struct Snapshot {
     /// phpIPAM locations (physical sites). Subnets point at them through `Subnet::location`.
     #[serde(default)]
     pub locations: Vec<Location>,
+    /// Every address on the server, for usage figures and offline address tables.
+    #[serde(default)]
+    pub addresses: Vec<Address>,
+    /// Address states ("tags"), which [`Address::tag`] points at.
+    #[serde(default)]
+    pub tags: Vec<Tag>,
 }
 
 impl Snapshot {
@@ -57,6 +64,11 @@ impl Snapshot {
             anyhow::bail!("no location named {name:?}; locations are: {}", names.join(", "));
         }
         Ok(ids)
+    }
+
+    /// Name of an address state, e.g. "Used".
+    pub fn tag_name(&self, id: Id) -> Option<&str> {
+        self.tags.iter().find(|t| t.id == id).map(|t| t.name.as_str())
     }
 
     /// A subnet or folder by id.
@@ -98,6 +110,11 @@ pub fn load(server: &str) -> Result<Loaded> {
     }
 }
 
+/// Size of a server's cache file in bytes, if it has one.
+pub fn size(server: &str) -> Option<u64> {
+    fs::metadata(path(server).ok()?).ok().map(|m| m.len())
+}
+
 /// Remove a server's cache (when its saved URL or app ID changes).
 pub fn clear(server: &str) -> Result<()> {
     let p = path(server)?;
@@ -105,5 +122,26 @@ pub fn clear(server: &str) -> Result<()> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e).with_context(|| format!("removing {}", p.display())),
+    }
+}
+
+/// Snapshot built from responses recorded from a real phpIPAM 1.9.3 (`tests/fixtures/`).
+#[cfg(test)]
+pub fn fixture_snapshot() -> Snapshot {
+    fn data<T: serde::de::DeserializeOwned>(name: &str) -> T {
+        let path = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        serde_json::from_value(v["data"].clone()).unwrap()
+    }
+    Snapshot {
+        version: VERSION,
+        synced_at: 0,
+        sections: data("sections"),
+        subnets: data("subnets"),
+        folders: data("folders"),
+        vlans: data("vlans"),
+        locations: data("locations"),
+        addresses: data("addresses"),
+        tags: data("tags"),
     }
 }

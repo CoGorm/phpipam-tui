@@ -15,13 +15,15 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
   readonly-live:
-    # Runs every command against a real phpIPAM and fails if any data changes or any request
+    # Runs every command, and the TUI, against a real phpIPAM and fails if any data changes or any request
     # other than an allowed read, sign-in or token revoke reaches the server.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build
+      # The check drives the TUI in tmux.
+      - run: command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
       - run: dev/phpipam/setup.sh
       - run: dev/phpipam/readonly-check.sh target/debug/phpipam
       - if: failure()

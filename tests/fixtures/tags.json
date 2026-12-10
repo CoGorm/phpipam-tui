@@ -1,0 +1,47 @@
+{
+  "code": 200,
+  "success": true,
+  "data": [
+    {
+      "id": 1,
+      "type": "Offline",
+      "showtag": 1,
+      "bgcolor": "#f59c99",
+      "fgcolor": "#ffffff",
+      "compress": "No",
+      "locked": "Yes",
+      "updateTag": 1
+    },
+    {
+      "id": 2,
+      "type": "Used",
+      "showtag": 0,
+      "bgcolor": "#a9c9a4",
+      "fgcolor": "#ffffff",
+      "compress": "No",
+      "locked": "Yes",
+      "updateTag": 1
+    },
+    {
+      "id": 3,
+      "type": "Reserved",
+      "showtag": 1,
+      "bgcolor": "#9ac0cd",
+      "fgcolor": "#ffffff",
+      "compress": "No",
+      "locked": "Yes",
+      "updateTag": 1
+    },
+    {
+      "id": 4,
+      "type": "DHCP",
+      "showtag": 1,
+      "bgcolor": "#c9c9c9",
+      "fgcolor": "#ffffff",
+      "compress": "Yes",
+      "locked": "Yes",
+      "updateTag": 1
+    }
+  ],
+  "time": 0.003
+}
