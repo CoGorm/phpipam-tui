@@ -4,7 +4,7 @@
 #   dev/phpipam/setup.sh && dev/phpipam/readonly-check.sh [path/to/phpipam]
 #
 # 1. Fingerprints every table in phpIPAM's database.
-# 2. Runs every CLI command against https://localhost:8443.
+# 2. Runs every CLI command against https://localhost:8443, and drives the TUI in tmux.
 # 3. Fingerprints again and fails on any difference. Only phpIPAM's own sign-in bookkeeping may
 #    change: the token expiry and last-login time on the user, the API app's last-access time,
 #    web sessions, and "User login" / token-expiry rows in phpIPAM's audit log.
@@ -65,7 +65,28 @@ run locations list
 run subnets list
 run subnets list --section Datacenter --location "Amsterdam DC" --json
 run ip find 10.10.1.10 --json
-run tui
+# The TUI, driven in a real terminal: sync, browse, find, sign out locally and sign in again.
+tui_screen() { tmux capture-pane -p -t ro-tui; }
+tui_keys() { for k in "$@"; do tmux send-keys -t ro-tui "$k"; sleep 0.4; done; }
+tui_wait() { # wait for text on screen
+  for _ in $(seq 1 40); do tui_screen | grep -qF "$1" && return 0; sleep 0.25; done
+  echo "FAIL: the TUI never showed \"$1\":"; tui_screen; exit 1
+}
+echo "+ phpipam tui (in tmux)"
+tmux kill-session -t ro-tui 2>/dev/null || true
+tmux new-session -d -s ro-tui -x 150 -y 45 \
+  "env HOME='$home' XDG_CONFIG_HOME='$home/cfg' XDG_DATA_HOME='$home/data' XDG_CACHE_HOME='$home/cache' '$BIN' tui -s lab"
+tui_wait "Hot subnets"
+tui_keys r; tui_wait "Synced"
+tui_keys Tab Enter j j G g Escape          # open the hot subnet, scroll, back to the dashboard
+tui_keys / d b 0 1 Enter Enter; tui_wait "db01.dc"
+tui_keys Escape Escape                      # back to the dashboard, then the server list
+tui_keys l; tui_wait "Signed out"
+tui_keys Enter; tui_wait "Sign in to lab"
+tmux send-keys -t ro-tui -l 'Secret123!'; tui_keys Enter; tui_wait "Hot subnets"
+tui_keys q
+sleep 0.5
+tmux kill-session -t ro-tui 2>/dev/null || true
 run logout
 run login lab
 run logout --revoke
@@ -94,7 +115,7 @@ fi
 # Every request the proxy saw.
 requests=$(docker compose logs --no-log-prefix tls 2>/dev/null | tail -n +"$((log_lines + 1))" \
   | sed -nE 's/.*"([A-Z]+) ([^ ]+) HTTP[^"]*".*/\1 \2/p')
-allowed="^(GET /api/$APP/(sections|subnets|folders|vlan|tools/locations)/([0-9]+/)?|GET /api/$APP/addresses/search/[0-9a-fA-F:.]+/|(POST|DELETE) /api/$APP/user/)\$"
+allowed="^(GET /api/$APP/(sections|subnets|folders|vlan|tools/locations)/([0-9]+/)?|GET /api/$APP/addresses/(tags/)?|GET /api/$APP/subnets/[0-9]+/addresses/|GET /api/$APP/addresses/search/[0-9a-fA-F:.]+/|(POST|DELETE) /api/$APP/user/)\$"
 bad=$(echo "$requests" | grep -Ev "$allowed" || true)
 if [ -n "$bad" ]; then
   echo "FAIL: requests outside the read-only allowlist:"
@@ -104,8 +125,8 @@ fi
 gets=$(echo "$requests" | grep -c '^GET ' || true)
 posts=$(echo "$requests" | grep -c "^POST /api/$APP/user/\$" || true)
 deletes=$(echo "$requests" | grep -c "^DELETE /api/$APP/user/\$" || true)
-if [ "$gets" -lt 10 ] || [ "$posts" -ne 2 ] || [ "$deletes" -ne 1 ]; then
-  echo "FAIL: expected 10+ GETs, 2 sign-ins and 1 revoke; saw $gets GETs, $posts POSTs, $deletes DELETEs"
+if [ "$gets" -lt 10 ] || [ "$posts" -ne 3 ] || [ "$deletes" -ne 1 ]; then
+  echo "FAIL: expected 10+ GETs, 3 sign-ins (CLI twice, TUI once) and 1 revoke; saw $gets GETs, $posts POSTs, $deletes DELETEs"
   echo "$requests"
   fail=1
 fi

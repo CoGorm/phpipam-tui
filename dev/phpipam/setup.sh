@@ -73,6 +73,14 @@ if [ "${SEED:-0}" = 1 ]; then
   for id in 7 9 11; do patch "subnets/$id" '{"location":1}'; done
   patch subnets/8 '{"location":2}'
   patch addresses/11 '{"location":2}'   # 10.10.1.10 in Customers, whose subnet has no location
+  # For the TUI dashboard: a nearly full pool (13 of 14 hosts, "hot"), a fuller /29, and a few
+  # edits so "recently edited" has entries (phpIPAM only sets editDate on update).
+  post subnets '{"subnet":"10.20.1.0","mask":28,"sectionId":4,"location":2,"description":"VPN pool"}' # 12
+  post subnets '{"subnet":"10.10.3.0","mask":29,"sectionId":3,"masterSubnetId":7,"location":1,"description":"OOB mgmt"}' # 13
+  for i in $(seq 1 13); do post addresses "{\"subnetId\":12,\"ip\":\"10.20.1.$i\",\"hostname\":\"vpn-$i\",\"tag\":4}"; done
+  for i in 1 2 3 4 5; do post addresses "{\"subnetId\":13,\"ip\":\"10.10.3.$i\",\"hostname\":\"oob-$i.dc\",\"owner\":\"netops\"}"; done
+  patch addresses/13 '{"owner":"dba","description":"primary database"}'
+  patch addresses/15 '{"tag":1,"description":"printer, unplugged"}'
 fi
 
 echo "phpIPAM is up at https://localhost:8443 (user Admin, password $PASSWORD, API app 'tui')."

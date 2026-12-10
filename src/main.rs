@@ -4,6 +4,7 @@ mod config;
 mod model;
 mod output;
 mod readonly;
+mod sync;
 mod tui;
 
 use anyhow::{Context, Result, bail};
@@ -152,7 +153,7 @@ fn run() -> Result<()> {
     let old_env = cli.server.is_none().then(|| std::env::var("PHPIPAM_SITE").ok()).flatten();
     let server = cli.server.as_deref().or(old_env.as_deref());
     match cli.command {
-        None | Some(Command::Tui) => tui::run(),
+        None | Some(Command::Tui) => tui::run(server),
         Some(Command::Login { name, url, app_id, username, ca_file }) => login(&name, url, app_id, username, ca_file),
         Some(Command::Logout { revoke }) => logout(server, revoke),
         Some(Command::Servers { action: ServersCmd::List { json } }) => servers_list(json),
@@ -205,8 +206,7 @@ fn login(
     ca_file: Option<PathBuf>,
 ) -> Result<()> {
     config::validate_server_name(name)?;
-    let mut cfg = Config::load()?;
-    let existing = cfg.servers.get(name).cloned();
+    let existing = Config::load()?.servers.get(name).cloned();
     let server = Server {
         url: config::normalize_url(
             &url.or(existing.as_ref().map(|s| s.url.clone())).context("--url is required for a new server")?,
@@ -232,29 +232,13 @@ fn login(
         Err(_) => rpassword::prompt_password(format!("Password for {}@{}: ", server.username, server.url))
             .context("reading the password (set PHPIPAM_PASSWORD when there is no terminal)")?,
     };
-    if password.is_empty() {
-        bail!("empty password");
-    }
-
-    let (token, expires) = Client::new(&server)?.login(&server.username, &password)?;
+    let done = sync::sign_in(name, server, &password)?;
     drop(password);
 
-    // A saved server whose URL or app ID changed must not keep the old server's data.
-    let moved = existing.as_ref().is_some_and(|old| old.url != server.url || old.app_id != server.app_id);
-    if moved {
-        cache::clear(name)?;
-    }
-
-    cfg.servers.insert(name.to_owned(), server);
-    if cfg.default_server.is_none() {
-        cfg.default_server = Some(name.to_owned());
-    }
-    cfg.save()?;
-    config::save_session(name, &config::Session { token, expires: expires.clone() })?;
-
-    let until = if expires.is_empty() { String::new() } else { format!(" (token expires {expires}, server time)") };
+    let until =
+        if done.expires.is_empty() { String::new() } else { format!(" (token expires {}, server time)", done.expires) };
     println!("Signed in to `{name}`{until}.");
-    if moved {
+    if done.cache_cleared {
         println!("`{name}` now points at a different URL or app, so its cache was cleared; run `phpipam cache sync`.");
     }
     Ok(())
@@ -343,23 +327,15 @@ fn cache_sync(server_flag: Option<&str>) -> Result<()> {
 }
 
 fn sync_into_cache(name: &str, client: &Client) -> Result<()> {
-    let snap = Snapshot {
-        version: cache::VERSION,
-        synced_at: cache::now(),
-        sections: client.list("sections/")?,
-        subnets: client.list("subnets/")?,
-        folders: client.list("folders/")?,
-        vlans: client.list("vlan/")?,
-        locations: client.list("tools/locations/")?,
-    };
-    cache::save(name, &snap)?;
+    let snap = sync::sync(name, client)?;
     println!(
-        "Synced `{name}`: {} sections, {} subnets, {} folders, {} VLANs, {} locations.",
+        "Synced `{name}`: {} sections, {} subnets, {} folders, {} VLANs, {} locations, {} addresses.",
         snap.sections.len(),
         snap.subnets.len(),
         snap.folders.len(),
         snap.vlans.len(),
-        snap.locations.len()
+        snap.locations.len(),
+        snap.addresses.len()
     );
     Ok(())
 }
@@ -612,15 +588,7 @@ mod tests {
 
     /// Snapshot built from responses recorded from a real phpIPAM 1.9.3.
     fn snapshot() -> Snapshot {
-        Snapshot {
-            version: cache::VERSION,
-            synced_at: 0,
-            sections: data("sections"),
-            subnets: data("subnets"),
-            folders: data("folders"),
-            vlans: data("vlans"),
-            locations: data("locations"),
-        }
+        cache::fixture_snapshot()
     }
 
     #[test]
@@ -681,13 +649,13 @@ mod tests {
         let ams = subnet_rows(&snap, None, Some("amsterdam dc")).unwrap();
         let mut cidrs: Vec<&str> = ams.iter().map(|r| r.subnet.as_str()).collect();
         cidrs.sort();
-        assert_eq!(cidrs, ["10.10.0.0/16", "10.10.1.0/24", "2001:db8:10::/64"]);
+        assert_eq!(cidrs, ["10.10.0.0/16", "10.10.1.0/24", "10.10.3.0/29", "2001:db8:10::/64"]);
         assert!(ams.iter().all(|r| r.location == "Amsterdam DC"));
 
         // Combined with a section filter.
         let branch = subnet_rows(&snap, Some("Branch Offices"), Some("Branch Utrecht")).unwrap();
-        assert_eq!(branch.len(), 1);
-        assert_eq!(branch[0].subnet, "10.20.0.0/24");
+        let cidrs: Vec<&str> = branch.iter().map(|r| r.subnet.as_str()).collect();
+        assert_eq!(cidrs, ["10.20.0.0/24", "10.20.1.0/28"]);
         assert!(subnet_rows(&snap, Some("Datacenter"), Some("Branch Utrecht")).unwrap().is_empty());
 
         // Subnets with no location still list, with an empty location.
@@ -705,8 +673,8 @@ mod tests {
     fn location_rows_count_subnets() {
         let rows = location_rows(&snapshot());
         let count = |name: &str| rows.iter().find(|r| r.name == name).unwrap().subnets;
-        assert_eq!(count("Amsterdam DC"), 3);
-        assert_eq!(count("Branch Utrecht"), 1);
+        assert_eq!(count("Amsterdam DC"), 4);
+        assert_eq!(count("Branch Utrecht"), 2);
         assert_eq!(rows.iter().find(|r| r.name == "Amsterdam DC").unwrap().address, "Science Park 1");
     }
 

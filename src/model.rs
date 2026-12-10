@@ -48,6 +48,9 @@ pub struct Subnet {
     /// phpIPAM location (Administration > Locations) the subnet is at.
     #[serde(default, deserialize_with = "location_ref")]
     pub location: Option<Id>,
+    /// Last edit, server time (`2026-12-10 09:49:33`); empty if never edited.
+    #[serde(default, rename = "editDate", deserialize_with = "text")]
+    pub edit_date: String,
 }
 
 impl Subnet {
@@ -89,6 +92,27 @@ pub struct Address {
     /// The address's own location. Often unset, in which case its subnet's location applies.
     #[serde(default, deserialize_with = "location_ref")]
     pub location: Option<Id>,
+    /// Address state: a row id in phpIPAM's address tags (1 Offline, 2 Used, 3 Reserved, 4 DHCP
+    /// by default). See [`Tag`].
+    #[serde(default, deserialize_with = "opt_id")]
+    pub tag: Option<Id>,
+    #[serde(default, deserialize_with = "text")]
+    pub owner: String,
+    #[serde(default, deserialize_with = "flag")]
+    pub is_gateway: bool,
+    /// Last edit, server time; empty if never edited (phpIPAM does not set it on create).
+    #[serde(default, rename = "editDate", deserialize_with = "text")]
+    pub edit_date: String,
+}
+
+/// An address state ("tag" in the API), from `/addresses/tags/`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tag {
+    #[serde(deserialize_with = "id")]
+    pub id: Id,
+    /// "Used", "Reserved", "Offline", "DHCP", or a custom name.
+    #[serde(default, rename = "type", deserialize_with = "text")]
+    pub name: String,
 }
 
 /// A phpIPAM location (a physical site), from `/tools/locations/`.

@@ -32,7 +32,7 @@ pub struct Server {
 }
 
 /// A saved API token for one server. Stored under the local data directory with 0600 permissions.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub token: String,
     #[serde(default)]

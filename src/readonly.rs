@@ -56,6 +56,11 @@ pub const READ_ENDPOINTS: &[&str] = &[
     "tools/locations/",
     "tools/locations/{id}/",
     "addresses/search/{ip}/",
+    // Every address, and the address states, for the cache (`cache sync` and the TUI).
+    "addresses/",
+    "addresses/tags/",
+    // Fallback for servers that can't list every address at once.
+    "subnets/{id}/addresses/",
 ];
 
 /// The sign-in / sign-out endpoint, the only one that takes POST or DELETE.
@@ -109,6 +114,9 @@ mod tests {
             "tools/locations/2/",
             "addresses/search/10.10.1.10/",
             "addresses/search/2001:db8:10::10/",
+            "addresses/",
+            "addresses/tags/",
+            "subnets/11/addresses/",
         ] {
             check(Method::Get, path).unwrap_or_else(|e| panic!("{path}: {e}"));
         }
@@ -136,8 +144,9 @@ mod tests {
             // pings the host and writes lastSeen
             "addresses/15/ping/",
             // not used by the CLI, so not allowed even though they only read
-            "addresses/",
-            "subnets/11/addresses/",
+            "addresses/15/",
+            "addresses/tags/2/",
+            "subnets/11/addresses/10.10.1.10/",
             "subnets/11/changelog/",
             "tools/",
             "user/",

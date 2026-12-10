@@ -278,7 +278,7 @@
         "lat": null,
         "long": null
       },
-      "editDate": "2026-12-10 09:45:52",
+      "editDate": "2026-12-10 09:49:33",
       "lastScan": null,
       "lastDiscovery": null
     },
@@ -318,7 +318,7 @@
         "lat": null,
         "long": null
       },
-      "editDate": "2026-12-10 09:45:52",
+      "editDate": "2026-12-10 09:49:33",
       "lastScan": null,
       "lastDiscovery": null
     },
@@ -358,7 +358,7 @@
         "lat": null,
         "long": null
       },
-      "editDate": "2026-12-10 09:45:52",
+      "editDate": "2026-12-10 09:49:33",
       "lastScan": null,
       "lastDiscovery": null
     },
@@ -398,10 +398,90 @@
         "lat": null,
         "long": null
       },
-      "editDate": "2026-12-10 09:45:52",
+      "editDate": "2026-12-10 09:49:33",
+      "lastScan": null,
+      "lastDiscovery": null
+    },
+    {
+      "id": 12,
+      "subnet": "10.20.1.0",
+      "mask": "28",
+      "sectionId": 4,
+      "description": "VPN pool",
+      "linked_subnet": null,
+      "firewallAddressObject": null,
+      "vrfId": null,
+      "masterSubnetId": 0,
+      "allowRequests": 0,
+      "vlanId": null,
+      "showName": 0,
+      "device": 0,
+      "permissions": [],
+      "pingSubnet": 0,
+      "discoverSubnet": 0,
+      "resolveDNS": 0,
+      "DNSrecursive": 0,
+      "DNSrecords": 0,
+      "nameserverId": 0,
+      "scanAgent": null,
+      "customer_id": null,
+      "isFolder": 0,
+      "isFull": 0,
+      "isPool": 0,
+      "tag": 2,
+      "threshold": 0,
+      "location": {
+        "id": 2,
+        "name": "Branch Utrecht",
+        "description": null,
+        "address": null,
+        "lat": null,
+        "long": null
+      },
+      "editDate": null,
+      "lastScan": null,
+      "lastDiscovery": null
+    },
+    {
+      "id": 13,
+      "subnet": "10.10.3.0",
+      "mask": "29",
+      "sectionId": 3,
+      "description": "OOB mgmt",
+      "linked_subnet": null,
+      "firewallAddressObject": null,
+      "vrfId": null,
+      "masterSubnetId": 7,
+      "allowRequests": 0,
+      "vlanId": null,
+      "showName": 0,
+      "device": 0,
+      "permissions": [],
+      "pingSubnet": 0,
+      "discoverSubnet": 0,
+      "resolveDNS": 0,
+      "DNSrecursive": 0,
+      "DNSrecords": 0,
+      "nameserverId": 0,
+      "scanAgent": null,
+      "customer_id": null,
+      "isFolder": 0,
+      "isFull": 0,
+      "isPool": 0,
+      "tag": 2,
+      "threshold": 0,
+      "location": {
+        "id": 1,
+        "name": "Amsterdam DC",
+        "description": "AMS1",
+        "address": "Science Park 1",
+        "lat": null,
+        "long": null
+      },
+      "editDate": null,
       "lastScan": null,
       "lastDiscovery": null
     }
   ],
-  "time": 0.003
+  "time": 0.009
 }
