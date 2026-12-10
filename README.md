@@ -36,6 +36,28 @@ The API app in phpIPAM (Administration > API) should use "SSL with App code toke
 phpIPAM keeps one API token per user, so `logout --revoke` signs out every API client using
 that account.
 
+### Read-only
+
+phpipam never changes anything in phpIPAM. The only requests it can make are:
+
+- `GET` on a fixed list of read endpoints (sections, subnets, folders, VLANs, locations, address search)
+- `POST /api/<app>/user/` to sign in, which gets a token
+- `DELETE /api/<app>/user/` for `logout --revoke`, which drops that token
+
+This is enforced in code: every request goes through one function that checks
+[`src/readonly.rs`](src/readonly.rs) before anything reaches the network, and there is no way to
+send PUT or PATCH at all. Reads are an allowlist rather than "any GET", because phpIPAM has GET
+endpoints with side effects (`GET /addresses/{id}/ping/` writes the address's last-seen time).
+
+It is tested three ways: unit tests of the allowlist, an end-to-end test that runs every command
+against a recording mock (`tests/readonly.rs`), and `dev/phpipam/readonly-check.sh`, which runs
+every command against a real phpIPAM (through a read-write API app, so only the guard stops a
+write) and checks that no table changed and that the TLS proxy saw
+only allowed requests. CI runs all three.
+
+For a second layer of protection, create the API app in phpIPAM with **Read** permission; phpIPAM
+then rejects any write from it, whatever the client does.
+
 ### Files
 
 | What | Where (Linux) | Notes |
@@ -58,4 +80,5 @@ PHPIPAM_PASSWORD='Secret123!' cargo run -- login lab --url https://localhost:844
 cargo run -- cache sync
 ```
 
+`dev/phpipam/readonly-check.sh` then proves the read-only guarantee against it.
 `docker compose -f dev/phpipam/compose.yml down -v` removes it.

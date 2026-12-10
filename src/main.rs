@@ -3,6 +3,7 @@ mod cache;
 mod config;
 mod model;
 mod output;
+mod readonly;
 mod tui;
 
 use anyhow::{Context, Result, bail};
