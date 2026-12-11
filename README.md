@@ -5,6 +5,15 @@ Read-only: it never changes anything in phpIPAM.
 
 ![Dashboard](docs/screenshots/dashboard.png)
 
+## Install
+
+Download a build for Linux (x86_64, arm64) or macOS (Apple silicon) from
+[Releases](https://github.com/CoGorm/phpipam-tui/releases), unpack it and put `phpipam` on your `PATH`.
+Or build from source with `cargo install --git https://github.com/CoGorm/phpipam-tui`.
+
+Maintainers: bump `version` in `Cargo.toml`, merge, then push a matching tag (`git tag v0.4.0 && git push origin v0.4.0`).
+The Release workflow runs the tests, builds every target and publishes the release.
+
 ## TUI
 
 Run `phpipam` with no arguments (or `phpipam tui`, or `phpipam -s lab` to open one server
